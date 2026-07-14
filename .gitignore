@@ -216,3 +216,21 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+.pipeline/
+*.pyc
+.venv/
+coverage.json
+*.db
+*.sqlite
+*.sqlite3
+*.tfstate
+*.tfvars
+node_modules/
+coverage/
+.stryker-tmp/
+*.tsbuildinfo
+npm-debug.log*
+reports/
+scratch_*
+load/results.json
+mutants/

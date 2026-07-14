@@ -1,0 +1,1 @@
+"""LightNotes backend package."""
