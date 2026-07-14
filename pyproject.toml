@@ -34,6 +34,12 @@ include = ["app*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Put the repo root on sys.path for every invocation so `from tests.conftest
+# import ...` resolves under BOTH the bare `pytest` console script (as CI runs
+# it) and `python -m pytest`. The console script does NOT add CWD to sys.path;
+# `python -m pytest` does — this line closes that gap (pytest 7+). See
+# .pipeline/debug-notes.md (2026-07-14).
+pythonpath = ["."]
 
 [tool.mutmut]
 # Advisory mutation-testing scope (test-conventions step 6b) — the changed

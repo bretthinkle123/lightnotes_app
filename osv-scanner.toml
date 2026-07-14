@@ -1,0 +1,18 @@
+# OSV-Scanner ignore config (honored by CI's `osv-scanner scan -r`).
+#
+# The two IDs below are the SAME vulnerability (CVE-2025-71176) in pytest 8.3.5,
+# reported under both its PYSEC and GHSA identifiers. It is:
+#   - dev/test-only tooling (pytest is a [project.optional-dependencies] dev dep,
+#     never shipped in the runtime app),
+#   - CVSS 6.8 — BELOW the project's 7.0 CVSS deploy-gate floor,
+#   - fixed in pytest 9.0.3,
+#   - already assessed non-blocking by the local security gate.
+# Pinned by exact ID (no wildcards) so any future finding still surfaces.
+
+[[IgnoredVulns]]
+id = "GHSA-6w46-j5rx-g56g"
+reason = "Dev-only test tooling (pytest 8.3.5, not shipped at runtime); CVE-2025-71176 CVSS 6.8, below the 7.0 CVSS deploy-gate floor; fixed in pytest 9.0.3; matches the local security gate's non-blocking assessment. Alias of PYSEC-2026-1845."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-1845"
+reason = "Dev-only test tooling (pytest 8.3.5, not shipped at runtime); CVE-2025-71176 CVSS 6.8, below the 7.0 CVSS deploy-gate floor; fixed in pytest 9.0.3; matches the local security gate's non-blocking assessment. Alias of GHSA-6w46-j5rx-g56g."
