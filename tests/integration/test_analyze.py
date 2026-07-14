@@ -1,0 +1,346 @@
+"""Integration tests for `POST /analyze` (T6) — the real analysis pipeline:
+validate -> resolve key -> decode -> compute metrics -> one Claude call ->
+`AnalysisResult`.
+
+The Anthropic SDK is mocked throughout by monkeypatching the sole call site
+(`app.services.recipe.anthropic_client.generate_recipe`) — no real network
+call, no real key needed (CI has neither). Everything upstream of that call
+(query/form validation, the byte-size cap, image decode, metric computation,
+prompt construction) runs for real, so these tests exercise the actual
+pipeline, not a reimplementation of it.
+
+Covers AC1, AC2, AC5, AC6, AC9, AC11.
+"""
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.services import recipe as recipe_module
+
+client = TestClient(app)
+
+
+# ---------------------------------------------------------------------------
+# Shared helpers
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def anthropic_key_set(monkeypatch):
+    """Most tests need a configured key; the key-unset test overrides this
+    explicitly with `monkeypatch.delenv`."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-key")
+
+
+def _install_fake_generate_recipe(monkeypatch, recipe_response, capture: dict | None = None):
+    """Replace the one Anthropic-SDK-facing call `app/services/recipe.py`
+    makes, so `/analyze` exercises the real decode -> metrics -> prompt
+    pipeline without ever reaching the network. If `capture` is given, the
+    system/user prompt strings actually sent are recorded into it — used to
+    prove the metrics in the prompt come from a real decode, not a mock."""
+
+    def _fake_generate_recipe(system_prompt: str, user_prompt: str):
+        if capture is not None:
+            capture["system_prompt"] = system_prompt
+            capture["user_prompt"] = user_prompt
+        return recipe_response
+
+    monkeypatch.setattr(recipe_module.anthropic_client, "generate_recipe", _fake_generate_recipe)
+
+
+def _post_analyze(file_bytes: bytes, filename: str, content_type: str = "image/jpeg", **form_fields):
+    """One multipart POST to /analyze with the given upload + optional form fields."""
+    return client.post(
+        "/analyze",
+        files={"file": (filename, file_bytes, content_type)},
+        data=form_fields,
+    )
+
+
+class _FakeRawSizes:
+    """Stand-in for rawpy's ImageSizes, exposing just what decode.py reads."""
+
+    def __init__(self, width: int, height: int):
+        self.width = width
+        self.height = height
+
+
+class _FakeRawPy:
+    """Stand-in for rawpy.RawPy — a context manager exposing .sizes and
+    .postprocess(), matching the surface app/services/decode.py calls.
+    Duplicated (not imported) from tests/test_decode.py deliberately: T2's
+    file stays untouched by this segment."""
+
+    def __init__(self, width: int = 64, height: int = 48):
+        self.sizes = _FakeRawSizes(width, height)
+        self._width = width
+        self._height = height
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def postprocess(self):
+        return np.zeros((self._height, self._width, 3), dtype=np.uint8)
+
+
+def _assert_four_vibe_body(body: dict) -> None:
+    """Shared shape assertion for a successful AnalysisResult response."""
+    assert set(body["vibes"].keys()) == {"natural", "contrast", "cinematic", "film"}
+    for vibe in body["vibes"].values():
+        assert "intro" in vibe
+        assert len(vibe["sections"]) == 3
+    assert "headerNote" in body
+    assert "opener" in body
+    assert "date" in body
+
+
+# ---------------------------------------------------------------------------
+# Happy path — one per supported format (AC1, AC2)
+# ---------------------------------------------------------------------------
+
+
+def test_analyze_jpeg_returns_200_with_four_vibe_body(
+    monkeypatch, tiny_jpeg_bytes, sample_recipe_response
+):
+    """A real JPEG decodes, computes metrics, and returns the full four-vibe
+    AnalysisResult (Claude mocked)."""
+    _install_fake_generate_recipe(monkeypatch, sample_recipe_response)
+
+    response = _post_analyze(tiny_jpeg_bytes, "photo.jpg", "image/jpeg")
+
+    assert response.status_code == 200
+    body = response.json()
+    _assert_four_vibe_body(body)
+    assert body["file"] == "photo.jpg"
+
+
+def test_analyze_png_returns_200_with_four_vibe_body(
+    monkeypatch, tiny_png_bytes, sample_recipe_response
+):
+    """A real PNG decodes, computes metrics, and returns the full four-vibe
+    AnalysisResult (Claude mocked)."""
+    _install_fake_generate_recipe(monkeypatch, sample_recipe_response)
+
+    response = _post_analyze(tiny_png_bytes, "photo.png", "image/png")
+
+    assert response.status_code == 200
+    _assert_four_vibe_body(response.json())
+
+
+def test_analyze_raw_returns_200_with_four_vibe_body(monkeypatch, sample_recipe_response):
+    """A RAW upload (rawpy.imread monkeypatched — see tests/conftest.py's RAW
+    fixture note; a genuine RAW bitstream is multi-MB, not fixture-sized)
+    also decodes, computes metrics, and returns the full four-vibe body."""
+    monkeypatch.setattr(
+        "app.services.decode.rawpy.imread", lambda file_obj: _FakeRawPy(64, 48)
+    )
+    _install_fake_generate_recipe(monkeypatch, sample_recipe_response)
+
+    response = _post_analyze(b"pretend-raw-bytes", "DSC_0001.NEF", "image/x-nikon-nef")
+
+    assert response.status_code == 200
+    body = response.json()
+    _assert_four_vibe_body(body)
+    assert body["file"] == "DSC_0001.NEF"
+
+
+# ---------------------------------------------------------------------------
+# Missing API key -> 503, fail-closed, no partial work (AC5)
+# ---------------------------------------------------------------------------
+
+
+def test_analyze_with_key_unset_returns_503_envelope(monkeypatch, tiny_jpeg_bytes):
+    """Absent ANTHROPIC_API_KEY -> a structured 503 envelope, never a crash,
+    and the (mocked) Claude call is never reached — proving no partial work
+    happens once the key check fails."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    claude_was_called = False
+
+    def _fail_if_called(system_prompt, user_prompt):
+        nonlocal claude_was_called
+        claude_was_called = True
+        raise AssertionError("Claude must never be called when the key is unset")
+
+    monkeypatch.setattr(recipe_module.anthropic_client, "generate_recipe", _fail_if_called)
+
+    response = _post_analyze(tiny_jpeg_bytes, "photo.jpg", "image/jpeg")
+
+    assert response.status_code == 503
+    body = response.json()
+    assert body["error"]["code"] == "analysis_unavailable"
+    assert "requestId" in body["error"]
+    assert claude_was_called is False
+
+
+def test_analyze_with_key_unset_never_reaches_decode_or_metrics(
+    monkeypatch, tiny_jpeg_bytes
+):
+    """The stronger form of the fail-closed contract: the key check must run
+    BEFORE the CPU-bound decode/metrics steps, not merely before the Claude
+    call. A test that only asserts "Claude was never called" cannot
+    distinguish "checked key first" from "checked key last but decode
+    happens to occur before the (also-never-reached) Claude call" — both
+    orderings leave claude_was_called False. This test pins the ordering
+    directly by making decode_image/compute_metrics raise if invoked at all."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    def _fail_if_decode_called(image_bytes, filename):
+        raise AssertionError("decode_image must never run when the key is unset")
+
+    def _fail_if_metrics_called(rgb):
+        raise AssertionError("compute_metrics must never run when the key is unset")
+
+    monkeypatch.setattr("app.routes.analyze.decode_image", _fail_if_decode_called)
+    monkeypatch.setattr("app.routes.analyze.compute_metrics", _fail_if_metrics_called)
+
+    response = _post_analyze(tiny_jpeg_bytes, "photo.jpg", "image/jpeg")
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "analysis_unavailable"
+
+
+# ---------------------------------------------------------------------------
+# Malformed / oversized / wrong-type / corrupt upload -> 4xx, never 5xx (AC6)
+# ---------------------------------------------------------------------------
+
+
+def test_analyze_oversized_upload_returns_413(monkeypatch, tiny_jpeg_bytes):
+    """An upload over the byte-size cap is rejected with a structured 4xx,
+    never a crash. The cap is monkeypatched small (matching tests/test_decode.py's
+    own pattern) so the test doesn't need to generate a genuinely huge payload."""
+    monkeypatch.setattr("app.services.decode.MAX_UPLOAD_BYTES", 10)
+
+    response = _post_analyze(tiny_jpeg_bytes, "photo.jpg", "image/jpeg")
+
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "payload_too_large"
+
+
+def test_analyze_pixel_bomb_returns_413(monkeypatch, large_dimension_png_bytes):
+    """A decompression-bomb-shaped image (tiny file, huge pixel count) is
+    rejected before the expensive decode step runs."""
+    response = _post_analyze(large_dimension_png_bytes, "bomb.png", "image/png")
+
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "payload_too_large"
+
+
+def test_analyze_corrupt_bytes_returns_415(monkeypatch):
+    """Bytes that are not a valid image at all -> a structured 4xx, not a
+    decoder crash leaking to the client."""
+    response = _post_analyze(b"this is not image data", "photo.jpg", "image/jpeg")
+
+    assert response.status_code == 415
+    assert response.json()["error"]["code"] == "unsupported_media_type"
+
+
+def test_analyze_wrong_file_type_returns_415(monkeypatch, tiny_jpeg_bytes):
+    """An extension outside the supported RAW/JPEG/PNG set is rejected,
+    regardless of what the (real, valid) bytes actually contain."""
+    response = _post_analyze(tiny_jpeg_bytes, "notes.txt", "text/plain")
+
+    assert response.status_code == 415
+    assert response.json()["error"]["code"] == "unsupported_media_type"
+
+
+def test_analyze_out_of_enum_focal_returns_422(monkeypatch, tiny_jpeg_bytes):
+    """An out-of-allowlist `focal` value is rejected before any decode/metric
+    work — the anchored Literal allowlist contract (app/schemas.py)."""
+    response = _post_analyze(tiny_jpeg_bytes, "photo.jpg", "image/jpeg", focal="not-a-real-focal")
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_failed"
+
+
+def test_analyze_out_of_enum_light_returns_422(monkeypatch, tiny_jpeg_bytes):
+    """An out-of-allowlist `light` value is rejected the same way as `focal`."""
+    response = _post_analyze(tiny_jpeg_bytes, "photo.jpg", "image/jpeg", light="'; DROP TABLE")
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_failed"
+
+
+def test_analyze_unknown_query_param_returns_422():
+    """`/analyze` defines no query parameters at all — any present is
+    rejected with 422, matching the plan's validation-contract table."""
+    response = client.post(
+        "/analyze?debug=1",
+        files={"file": ("photo.jpg", b"irrelevant", "image/jpeg")},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_failed"
+
+
+def test_analyze_with_no_file_field_returns_422():
+    """The boundary "empty input" case: a multipart POST with no `file`
+    field at all (the required upload omitted entirely) is rejected with the
+    standard validation envelope, not a 500 from an unhandled missing-field
+    access."""
+    response = client.post("/analyze", data={"focal": "auto"})
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_failed"
+
+
+def test_analyze_sanitizes_a_malicious_filename_in_the_response(
+    monkeypatch, tiny_jpeg_bytes, sample_recipe_response
+):
+    """A traversal/script-shaped filename is decoded fine (extension is still
+    read from the raw name) but echoed back sanitized, never reflected
+    verbatim — the AC6 filename output-encoding-at-sink contract."""
+    _install_fake_generate_recipe(monkeypatch, sample_recipe_response)
+
+    response = _post_analyze(tiny_jpeg_bytes, "../../etc/<script>evil.jpg", "image/jpeg")
+
+    assert response.status_code == 200
+    assert response.json()["file"] == "upload"
+
+
+# ---------------------------------------------------------------------------
+# Real decode + real metrics through the full route (AC9)
+# ---------------------------------------------------------------------------
+
+
+def test_analyze_computes_real_metrics_from_a_real_image(
+    monkeypatch, tiny_png_bytes, sample_recipe_response
+):
+    """tiny_png_bytes is a real, solid mid-gray (128,128,128) PNG — its luma
+    is uniformly 128, so mean_luma and global_contrast have known, checkable
+    values. Capturing the exact prompt text sent to the (mocked) Claude call
+    proves the real decode -> metrics pipeline ran, not a stubbed shortcut."""
+    captured: dict = {}
+    _install_fake_generate_recipe(monkeypatch, sample_recipe_response, capture=captured)
+
+    response = _post_analyze(tiny_png_bytes, "gray.png", "image/png")
+
+    assert response.status_code == 200
+    # mean_luma = 128/255 for a flat (128,128,128) image; a flat image has
+    # zero standard deviation, hence zero global_contrast.
+    assert "mean_luma=0.502" in captured["user_prompt"]
+    assert "global_contrast=0.000" in captured["user_prompt"]
+
+
+# ---------------------------------------------------------------------------
+# No persistence anywhere in the request (AC11)
+# ---------------------------------------------------------------------------
+
+
+def test_analyze_writes_no_file_to_disk(
+    monkeypatch, tmp_path, tiny_jpeg_bytes, sample_recipe_response
+):
+    """Best-effort persistence check (acceptance.md AC11): a successful
+    request creates no file anywhere under the process's working directory —
+    analysis is stateless, bytes are held in memory for the request only."""
+    _install_fake_generate_recipe(monkeypatch, sample_recipe_response)
+    monkeypatch.chdir(tmp_path)
+
+    response = _post_analyze(tiny_jpeg_bytes, "photo.jpg", "image/jpeg")
+
+    assert response.status_code == 200
+    assert list(tmp_path.iterdir()) == []

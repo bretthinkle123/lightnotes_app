@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet data-dc-atomics>
+<meta name="design_doc_mode" content="canvas">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:ital,wght@0,400;0,500;0,600;1,400&amp;family=Instrument+Serif:ital@0;1&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#f0eee9;font-family:'Instrument Sans',system-ui,sans-serif;-webkit-font-smoothing:antialiased;color:#1f1e1c}
+a{color:#1f1e1c}a:hover{color:#6e6a64}
+button{font-family:'Instrument Sans',system-ui,sans-serif}
+.dv-turn{padding:40px 44px 32px;border-bottom:1px solid rgba(0,0,0,.08);scroll-margin-top:16px}
+.dv-thd{display:flex;align-items:baseline;gap:10px;margin:0 0 20px}
+.dv-tid{font:600 10px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px;text-decoration:none}
+.dv-tname{font:600 13px/1.2 'Instrument Sans',system-ui,sans-serif;color:#1a1a1a}
+.dv-opts{display:flex;flex-wrap:wrap;gap:28px;align-items:flex-start}
+.dv-opt{flex:none;display:flex;flex-direction:column;gap:9px;scroll-margin-top:16px}
+.dv-oid{font:600 10.5px ui-monospace,Menlo,monospace;padding:3px 7px;background:rgba(0,0,0,.08);color:#1a1a1a;border-radius:5px;text-decoration:none}
+.dv-olabel{display:flex;align-items:baseline;gap:8px;font:400 11px/1.3 'Instrument Sans',system-ui,sans-serif;color:rgba(0,0,0,.55)}
+.dv-card{max-width:100%;background:#fff;border:1px solid rgba(0,0,0,.08);border-radius:8px;box-shadow:0 1px 3px rgba(0,0,0,.06);overflow:hidden}
+.dv-opt:target .dv-oid{background:#2a78d6;color:#fff}
+.dv-next{margin:22px 0 0;font:12px/1.5 'Instrument Sans',system-ui,sans-serif;color:rgba(0,0,0,.5)}
+[data-scroll]{scrollbar-width:thin;scrollbar-color:rgba(31,30,28,.2) transparent}
+[data-scroll]::-webkit-scrollbar{width:9px}
+[data-scroll]::-webkit-scrollbar-thumb{background:rgba(31,30,28,.16);border-radius:99px;border:2px solid transparent;background-clip:content-box}
+[data-scroll]::-webkit-scrollbar-track{background:transparent}
+@keyframes kfSpin{to{transform:rotate(360deg)}}
+@keyframes kfDrift{0%,100%{transform:translate(0px,0px) rotate(0deg)}50%{transform:translate(26px,-20px) rotate(7deg)}}
+@keyframes kfDrift2{0%,100%{transform:translate(0px,0px) rotate(0deg)}50%{transform:translate(-30px,24px) rotate(-6deg)}}
+@keyframes kfGrain{0%{transform:translate(0,0)}25%{transform:translate(-1.6%,1.2%)}50%{transform:translate(1.4%,-1%)}75%{transform:translate(-1%,-1.6%)}100%{transform:translate(1.8%,1.4%)}}
+@keyframes kfUp{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:translateY(0)}}
+@keyframes kfPulse{0%,100%{opacity:.45}50%{opacity:1}}
+</style>
+</helmet>
+
+<section style="padding:24px 44px 20px;border-bottom:1px solid rgba(0,0,0,.08);display:flex;gap:44px;align-items:flex-start;flex-wrap:wrap">
+  <div style="max-width:640px;display:flex;flex-direction:column;gap:6px">
+    <div style="font-size:14px;font-weight:600">Lightnotes — RAW in, Lightroom recipe out · five directions</div>
+    <div style="font-size:12.5px;line-height:1.6;color:rgba(0,0,0,.55)">Assumptions: desktop-first, soft consumer tone, warm white/gray palette, Instrument Serif + Instrument Sans, mocked analysis of a sample NEF. Each card is a live page — <strong>scroll inside it</strong> to feel the parallax; the shapes also drift on their own. <a class="dv-oid" href="#1a">1a</a> demos the full input → output flow (click “Try the sample photo”). Tweaks: motion speed × film grain.</div>
+  </div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-family:ui-monospace,Menlo,monospace;font-size:10.5px;font-weight:600;color:rgba(0,0,0,.6)">
+    <span style="padding:4px 9px;background:rgba(0,0,0,.06);border-radius:5px">paper #f7f6f4</span>
+    <span style="padding:4px 9px;background:rgba(0,0,0,.06);border-radius:5px">ink #1f1e1c</span>
+    <span style="padding:4px 9px;background:rgba(0,0,0,.06);border-radius:5px">Instrument Serif / Sans</span>
+    <span style="padding:4px 9px;background:rgba(0,0,0,.06);border-radius:5px">mocked analysis</span>
+  </div>
+</section>
+
+<section class="dv-turn" id="t1">
+<div class="dv-thd"><a class="dv-tid" href="#t1">1</a><span class="dv-tname">Five directions — layout × background motion</span></div>
+<div class="dv-opts">
+
+<!-- ============================ 1a ============================ -->
+<div class="dv-opt" id="1a">
+<div class="dv-olabel"><a class="dv-oid" href="#1a">1a</a>Centered drift — aperture irises, interactive sample flow · scroll inside ↓</div>
+<div class="dv-card" style="width:1150px">
+<div data-screen-label="1a Centered drift" style="position:relative;height:720px;background:#f7f6f4;overflow:hidden">
+{{ bgA }}
+<div data-scroll="a" style="position:absolute;inset:0;overflow-y:auto;overflow-x:hidden">
+  <div style="position:sticky;top:0;z-index:6;display:flex;align-items:center;justify-content:space-between;padding:15px 36px;background:rgba(247,246,244,.82);backdrop-filter:blur(12px);border-bottom:1px solid rgba(31,30,28,.07)">
+    <div style="display:flex;align-items:center;gap:9px"><div style="width:15px;height:15px;border-radius:50%;border:2px solid #1f1e1c;display:grid;place-items:center"><div style="width:5px;height:5px;border-radius:50%;background:#1f1e1c"></div></div><span style="font-family:'Instrument Serif',serif;font-style:italic;font-size:21px">Lightnotes</span></div>
+    <div style="display:flex;align-items:center;gap:26px;font-size:13.5px;color:#6e6a64">
+      <span style="cursor:pointer" style-hover="color:#1f1e1c">How it works</span>
+      <span style="cursor:pointer" style-hover="color:#1f1e1c">Examples</span>
+      <span style="cursor:pointer;color:#1f1e1c;border:1px solid rgba(31,30,28,.25);border-radius:999px;padding:7px 16px" style-hover="background:#ffffff">Sign in</span>
+    </div>
+  </div>
+  <div style="position:relative;z-index:2;max-width:820px;margin:0 auto;padding:68px 40px 26px;text-align:center">
+    <div style="font-size:11.5px;letter-spacing:2.4px;text-transform:uppercase;color:#8a867f;font-weight:600">RAW in → recipe out</div>
+    <h1 style="margin:18px 0 0;font-family:'Instrument Serif',serif;font-weight:400;font-size:58px;line-height:1.04">Better edits, <em>before</em> you open Lightroom.</h1>
+    <p style="margin:18px auto 0;max-width:520px;font-size:16.5px;line-height:1.6;color:#6e6a64">Drop in a RAW file and get a friendly, human-readable editing recipe — exposure, color and detail, explained like a patient teacher.</p>
+    <sc-if value="{{ aIdle }}" hint-placeholder-val="{{ true }}">
+      <div style="max-width:620px;margin:38px auto 0;cursor:pointer;border:1.5px dashed rgba(31,30,28,.28);border-radius:26px;background:rgba(255,255,255,.66);padding:44px 40px;display:flex;flex-direction:column;align-items:center;gap:13px;transition:all .25s ease" style-hover="background:rgba(255,255,255,.95);border-color:rgba(31,30,28,.5);transform:translateY(-2px)" onClick="{{ analyzeA }}">
+        <div style="width:46px;height:46px;border-radius:50%;border:2px solid #1f1e1c;display:grid;place-items:center"><div style="width:13px;height:13px;border-radius:50%;background:#1f1e1c"></div></div>
+        <div style="font-size:16px;font-weight:600">Drag your RAW file here</div>
+        <div style="font-size:13px;color:#8a867f">or</div>
+        <button type="button" style="border:none;cursor:pointer;background:#1f1e1c;color:#f7f6f4;border-radius:999px;padding:12px 24px;font-size:14px;font-weight:500;transition:all .2s ease" style-hover="transform:translateY(-1px);background:#000000">Try the sample photo</button>
+        <div style="font-family:ui-monospace,Menlo,monospace;font-size:11.5px;color:#a09c94">NEF · CR3 · ARW · DNG — nothing leaves your device</div>
+      </div>
+    </sc-if>
+    <sc-if value="{{ aAnalyzing }}" hint-placeholder-val="{{ false }}">
+      <div style="max-width:620px;margin:38px auto 0;border:1.5px solid rgba(31,30,28,.12);border-radius:26px;background:rgba(255,255,255,.8);padding:52px 40px;display:flex;flex-direction:column;align-items:center;gap:16px">
+        {{ spinner }}
+        <div style="font-size:15px;font-weight:500;animation:kfPulse 1.6s ease-in-out infinite">Reading your RAW…</div>
+        <div style="font-size:13px;color:#8a867f">Checking exposure, white balance, noise and edges</div>
+      </div>
+    </sc-if>
+  </div>
+  <sc-if value="{{ aDone }}" hint-placeholder-val="{{ false }}">
+    <div style="position:relative;z-index:2;max-width:800px;margin:0 auto;padding:8px 40px 56px;animation:kfUp .55s ease both">
+      <div style="display:flex;gap:20px;align-items:center;background:#ffffff;border:1px solid rgba(31,30,28,.08);border-radius:20px;padding:18px 20px;box-shadow:0 24px 60px -34px rgba(31,30,28,.18)">
+        <div style="flex:none;width:150px;height:104px;border-radius:12px;background:repeating-linear-gradient(45deg,#eceae6 0px,#eceae6 9px,#f4f2ef 9px,#f4f2ef 18px);display:grid;place-items:center"><span style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#8a867f;background:rgba(255,255,255,.75);padding:3px 8px;border-radius:6px">RAW preview</span></div>
+        <div style="display:flex;flex-direction:column;gap:5px;text-align:left">
+          <div style="display:flex;align-items:center;gap:10px"><span style="font-size:15px;font-weight:600">DSC_4127.NEF</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;font-weight:600;background:#f1efeb;padding:3px 7px;border-radius:6px;color:#6e6a64">RAW · 45.7 MP</span></div>
+          <div style="font-family:ui-monospace,Menlo,monospace;font-size:12px;color:#8a867f">ISO 100 · ƒ/8 · 1/250 s · 24 mm</div>
+          <div style="font-size:14px;line-height:1.55;color:#3a3833">About ⅔ of a stop under, with a warm cast from late light — but the sky is recoverable and the shadows are clean. This will polish up beautifully.</div>
+        </div>
+      </div>
+      <sc-for list="{{ groups }}" as="g" hint-placeholder-count="3">
+        <div style="background:#ffffff;border:1px solid rgba(31,30,28,.08);border-radius:22px;padding:28px 32px;margin-top:18px;box-shadow:0 24px 60px -34px rgba(31,30,28,.16)">
+          <div style="display:flex;align-items:baseline;justify-content:space-between;gap:16px">
+            <div style="display:flex;align-items:baseline;gap:14px">
+              <span style="font-family:ui-monospace,Menlo,monospace;font-size:12px;color:#a09c94">{{ g.n }}</span>
+              <h3 style="margin:0;font-family:'Instrument Serif',serif;font-style:italic;font-weight:400;font-size:27px">{{ g.name }}</h3>
+            </div>
+            <span style="font-size:11px;letter-spacing:1.8px;text-transform:uppercase;color:#a09c94;font-weight:600">{{ g.tag }}</span>
+          </div>
+          <p style="margin:10px 0 8px;font-size:14.5px;line-height:1.6;color:#6e6a64;max-width:560px">{{ g.intro }}</p>
+          <sc-for list="{{ g.items }}" as="it" hint-placeholder-count="4">
+            <div style="display:grid;grid-template-columns:150px 185px 1fr;gap:18px;align-items:baseline;padding:13px 0;border-top:1px solid rgba(31,30,28,.07)">
+              <span style="font-size:13.5px;font-weight:600">{{ it.k }}</span>
+              <span><span style="font-family:ui-monospace,Menlo,monospace;font-size:12.5px;font-weight:600;background:#f1efeb;border-radius:7px;padding:3px 9px;white-space:nowrap">{{ it.v }}</span></span>
+              <span style="font-size:13.5px;line-height:1.55;color:#6e6a64">{{ it.d }}</span>
+            </div>
+          </sc-for>
+        </div>
+      </sc-for>
+      <div style="display:flex;align-items:center;justify-content:center;gap:12px;margin-top:26px">
+        <button type="button" onClick="{{ copyA }}" style="border:none;cursor:pointer;background:#1f1e1c;color:#f7f6f4;border-radius:999px;padding:12px 22px;font-size:13.5px;font-weight:500;transition:all .2s ease" style-hover="background:#000000;transform:translateY(-1px)">{{ copyLabelA }}</button>
+        <button type="button" onClick="{{ resetA }}" style="cursor:pointer;background:transparent;border:1px solid rgba(31,30,28,.25);border-radius:999px;padding:11px 20px;font-size:13.5px;font-weight:500;color:#1f1e1c;transition:all .2s ease" style-hover="background:#ffffff">Analyze another</button>
+      </div>
+      <div style="text-align:center;margin-top:14px;font-size:12px;color:#a09c94">Starting points, not laws — trust your eye.</div>
+    </div>
+  </sc-if>
+  <sc-if value="{{ aShowIntro }}" hint-placeholder-val="{{ true }}">
+    <div style="position:relative;z-index:2;max-width:860px;margin:0 auto;padding:40px 40px 90px">
+      <div style="border-top:1px solid rgba(31,30,28,.1);padding-top:36px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:30px">
+        <div><div style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:#a09c94">01</div><div style="margin-top:10px;font-size:15px;font-weight:600">Drop your RAW</div><p style="margin:6px 0 0;font-size:13.5px;line-height:1.6;color:#6e6a64">Straight off the card — NEF, CR3, ARW or DNG. No account, no upload.</p></div>
+        <div><div style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:#a09c94">02</div><div style="margin-top:10px;font-size:15px;font-weight:600">We read the light</div><p style="margin:6px 0 0;font-size:13.5px;line-height:1.6;color:#6e6a64">Histogram, white balance, noise and edges — the boring part, done for you.</p></div>
+        <div><div style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:#a09c94">03</div><div style="margin-top:10px;font-size:15px;font-weight:600">Follow the recipe</div><p style="margin:6px 0 0;font-size:13.5px;line-height:1.6;color:#6e6a64">A dozen friendly moves, in plain words, in the order you’d do them in Lightroom.</p></div>
+      </div>
+    </div>
+  </sc-if>
+</div>
+</div>
+</div>
+</div>
+
+<!-- ============================ 1b ============================ -->
+<div class="dv-opt" id="1b">
+<div class="dv-olabel"><a class="dv-oid" href="#1b">1b</a>Split studio — fixed input rail, drifting bokeh · scroll right pane ↓</div>
+<div class="dv-card" style="width:1200px">
+<div data-screen-label="1b Split studio" style="position:relative;height:720px;background:#f7f6f4;overflow:hidden;display:flex">
+  <div style="position:relative;z-index:3;flex:none;width:330px;display:flex;flex-direction:column;gap:16px;padding:24px 26px 20px;background:#fbfaf8;border-right:1px solid rgba(31,30,28,.08)">
+    <div style="display:flex;align-items:center;gap:9px"><div style="width:15px;height:15px;border-radius:50%;border:2px solid #1f1e1c;display:grid;place-items:center"><div style="width:5px;height:5px;border-radius:50%;background:#1f1e1c"></div></div><span style="font-family:'Instrument Serif',serif;font-style:italic;font-size:20px">Lightnotes</span></div>
+    <div style="border:1.5px dashed rgba(31,30,28,.28);border-radius:16px;padding:16px;text-align:center;cursor:pointer;background:rgba(255,255,255,.5);transition:all .2s ease" style-hover="background:#ffffff;border-color:rgba(31,30,28,.5)">
+      <div style="font-size:13px;font-weight:600">Drop a new RAW here</div>
+      <div style="margin-top:4px;font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#a09c94">NEF · CR3 · ARW · DNG</div>
+    </div>
+    <div style="background:#ffffff;border:1px solid rgba(31,30,28,.08);border-radius:16px;padding:14px">
+      <div style="height:150px;border-radius:10px;background:repeating-linear-gradient(45deg,#eceae6 0px,#eceae6 9px,#f4f2ef 9px,#f4f2ef 18px);display:grid;place-items:center"><span style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#8a867f;background:rgba(255,255,255,.75);padding:3px 8px;border-radius:6px">RAW preview</span></div>
+      <div style="display:flex;align-items:center;gap:8px;margin:12px 0 4px"><span style="font-size:13.5px;font-weight:600">DSC_4127.NEF</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:9.5px;font-weight:600;background:#f1efeb;padding:2px 6px;border-radius:5px;color:#6e6a64">RAW</span></div>
+      <sc-for list="{{ metaRows }}" as="r" hint-placeholder-count="5">
+        <div style="display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(31,30,28,.06)"><span style="font-size:12px;color:#8a867f">{{ r.k }}</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:11px">{{ r.v }}</span></div>
+      </sc-for>
+    </div>
+    <div style="border-top:1px solid rgba(31,30,28,.1);padding-top:13px;font-family:'Instrument Serif',serif;font-style:italic;font-size:16px;line-height:1.5;color:#3a3833">“Underexposed by a whisker, warm from the late sun — six minutes of gentle moves.”</div>
+    <div style="margin-top:auto;font-size:11px;color:#a09c94">Nothing leaves your device.</div>
+  </div>
+  <div style="position:relative;flex:1;overflow:hidden">
+    {{ bgB }}
+    <div data-scroll="b" style="position:absolute;inset:0;overflow-y:auto;overflow-x:hidden">
+      <div style="position:relative;z-index:2;max-width:800px;padding:56px 70px 90px">
+        <div style="font-size:11.5px;letter-spacing:2.4px;text-transform:uppercase;color:#8a867f;font-weight:600">Your editing recipe</div>
+        <h2 style="margin:14px 0 0;font-family:'Instrument Serif',serif;font-weight:400;font-size:46px;line-height:1.05">Twelve gentle moves, <em>six minutes</em>.</h2>
+        <p style="margin:14px 0 0;max-width:540px;font-size:15.5px;line-height:1.6;color:#6e6a64">Work top to bottom — each move is small on its own; together they take the frame where your eye already wanted it to go.</p>
+        <sc-for list="{{ groups }}" as="g" hint-placeholder-count="3">
+          <div style="display:grid;grid-template-columns:84px 1fr;gap:26px;margin-top:50px">
+            <div style="font-family:'Instrument Serif',serif;font-size:56px;line-height:1;color:rgba(31,30,28,.16)">{{ g.n }}</div>
+            <div>
+              <div style="display:flex;align-items:baseline;gap:14px;justify-content:space-between"><h3 style="margin:0;font-family:'Instrument Serif',serif;font-style:italic;font-weight:400;font-size:28px">{{ g.name }}</h3><span style="font-size:11px;letter-spacing:1.8px;text-transform:uppercase;color:#a09c94;font-weight:600">{{ g.tag }}</span></div>
+              <p style="margin:8px 0 4px;max-width:520px;font-size:14.5px;line-height:1.6;color:#6e6a64">{{ g.intro }}</p>
+              <sc-for list="{{ g.items }}" as="it" hint-placeholder-count="4">
+                <div style="display:grid;grid-template-columns:140px 185px 1fr;gap:16px;align-items:baseline;padding:12px 0;border-top:1px solid rgba(31,30,28,.08)">
+                  <span style="font-size:13.5px;font-weight:600">{{ it.k }}</span>
+                  <span><span style="font-family:ui-monospace,Menlo,monospace;font-size:12.5px;font-weight:600;background:#efede9;border-radius:7px;padding:3px 9px;white-space:nowrap">{{ it.v }}</span></span>
+                  <span style="font-size:13.5px;line-height:1.55;color:#6e6a64">{{ it.d }}</span>
+                </div>
+              </sc-for>
+            </div>
+          </div>
+        </sc-for>
+        <div style="margin-top:54px;display:flex;align-items:center;gap:16px">
+          <button type="button" onClick="{{ copyB }}" style="border:none;cursor:pointer;background:#1f1e1c;color:#f7f6f4;border-radius:999px;padding:12px 22px;font-size:13.5px;font-weight:500;transition:all .2s ease" style-hover="background:#000000;transform:translateY(-1px)">{{ copyLabelB }}</button>
+          <span style="font-family:'Instrument Serif',serif;font-style:italic;font-size:17px;color:#6e6a64">— that’s everything. Have fun in there.</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+</div>
+
+<!-- ============================ 1c ============================ -->
+<div class="dv-opt" id="1c">
+<div class="dv-olabel"><a class="dv-oid" href="#1c">1c</a>Editorial masthead — filmstrip input, grain + flare · scroll inside ↓</div>
+<div class="dv-card" style="width:1220px">
+<div data-screen-label="1c Editorial masthead" style="position:relative;height:720px;background:#f4f3ef;overflow:hidden">
+{{ bgC }}
+<div data-scroll="c" style="position:absolute;inset:0;overflow-y:auto;overflow-x:hidden">
+  <div style="position:relative;z-index:2">
+    <div style="display:grid;grid-template-columns:1fr 320px;gap:44px;align-items:end;padding:54px 64px 26px">
+      <div>
+        <div style="display:flex;align-items:center;gap:10px;font-size:11.5px;letter-spacing:2.2px;text-transform:uppercase;color:#8a867f;font-weight:600"><span style="width:13px;height:13px;border-radius:50%;border:2px solid #8a867f;display:inline-block"></span>Lightnotes · RAW critique</div>
+        <h1 style="margin:12px 0 0;font-family:'Instrument Serif',serif;font-weight:400;font-size:92px;line-height:.98">The <em>Edit</em>.</h1>
+      </div>
+      <div style="padding-bottom:10px">
+        <p style="margin:0;font-size:13.5px;line-height:1.65;color:#6e6a64">Contact-sheet honesty for your RAW files: what the light did, and the twelve moves that finish the job.</p>
+        <div style="margin-top:12px;font-family:ui-monospace,Menlo,monospace;font-size:11px;color:#a09c94">№ 04 · DSC_4127.NEF · 8 July 2026</div>
+      </div>
+    </div>
+    <div style="border-top:1px solid rgba(31,30,28,.2);border-bottom:1px solid rgba(31,30,28,.2);background:rgba(255,255,255,.45)">
+      <div style="height:10px;background:repeating-linear-gradient(90deg,rgba(31,30,28,.16) 0px,rgba(31,30,28,.16) 12px,transparent 12px,transparent 30px)"></div>
+      <div style="display:flex">
+        <div style="flex:1;height:112px;border-right:1px solid rgba(31,30,28,.12);background:repeating-linear-gradient(45deg,#e9e7e2 0px,#e9e7e2 9px,#f2f0ec 9px,#f2f0ec 18px)"></div>
+        <div style="flex:1;height:112px;border-right:1px solid rgba(31,30,28,.12);background:repeating-linear-gradient(45deg,#e9e7e2 0px,#e9e7e2 9px,#f2f0ec 9px,#f2f0ec 18px)"></div>
+        <div style="flex:1.2;height:112px;border-right:1px solid rgba(31,30,28,.12);background:rgba(255,255,255,.7);display:grid;place-items:center;cursor:pointer;transition:background .2s ease" style-hover="background:#ffffff">
+          <div style="display:flex;flex-direction:column;align-items:center;gap:6px"><div style="width:26px;height:26px;border-radius:50%;border:1.5px dashed #1f1e1c;display:grid;place-items:center;font-size:15px;line-height:1">+</div><span style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#6e6a64;letter-spacing:1px">DROP RAW HERE</span></div>
+        </div>
+        <div style="flex:1;height:112px;border-right:1px solid rgba(31,30,28,.12);background:repeating-linear-gradient(45deg,#e9e7e2 0px,#e9e7e2 9px,#f2f0ec 9px,#f2f0ec 18px);display:grid;place-items:center"><span style="font-family:ui-monospace,Menlo,monospace;font-size:9.5px;color:#8a867f;background:rgba(255,255,255,.8);padding:3px 7px;border-radius:5px">DSC_4127 · SAMPLE</span></div>
+        <div style="flex:1;height:112px;background:repeating-linear-gradient(45deg,#e9e7e2 0px,#e9e7e2 9px,#f2f0ec 9px,#f2f0ec 18px)"></div>
+      </div>
+      <div style="height:10px;background:repeating-linear-gradient(90deg,rgba(31,30,28,.16) 0px,rgba(31,30,28,.16) 12px,transparent 12px,transparent 30px)"></div>
+    </div>
+    <div style="padding:34px 64px 0;max-width:900px"><p style="margin:0;font-family:'Instrument Serif',serif;font-style:italic;font-size:22px;line-height:1.5;color:#3a3833">“About two-thirds of a stop under with a warm afternoon cast — recoverable sky, clean shadows. Twelve moves and it sings.”</p></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:38px;padding:34px 64px 70px">
+      <sc-for list="{{ groups }}" as="g" hint-placeholder-count="3">
+        <div style="border-top:2px solid #1f1e1c;padding-top:14px">
+          <div style="display:flex;justify-content:space-between;align-items:baseline"><span style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:#a09c94">{{ g.n }}</span><span style="font-size:10.5px;letter-spacing:1.6px;text-transform:uppercase;color:#a09c94;font-weight:600">{{ g.tag }}</span></div>
+          <h3 style="margin:8px 0 0;font-family:'Instrument Serif',serif;font-style:italic;font-weight:400;font-size:26px">{{ g.name }}</h3>
+          <p style="margin:8px 0 2px;font-size:13px;line-height:1.6;color:#6e6a64">{{ g.intro }}</p>
+          <sc-for list="{{ g.items }}" as="it" hint-placeholder-count="4">
+            <div style="padding:11px 0;border-bottom:1px solid rgba(31,30,28,.1)">
+              <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px"><span style="font-size:12px;font-weight:600;letter-spacing:.8px;text-transform:uppercase">{{ it.k }}</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:11.5px;font-weight:600;background:#eceae5;border-radius:6px;padding:2px 8px;white-space:nowrap">{{ it.v }}</span></div>
+              <p style="margin:5px 0 0;font-size:12.8px;line-height:1.55;color:#6e6a64">{{ it.d }}</p>
+            </div>
+          </sc-for>
+        </div>
+      </sc-for>
+    </div>
+    <div style="padding:0 64px 64px;text-align:center;font-family:ui-monospace,Menlo,monospace;font-size:11px;letter-spacing:1.5px;color:#a09c94">PRINTED FROM RAW · NOTHING LEAVES YOUR DEVICE</div>
+  </div>
+</div>
+</div>
+</div>
+</div>
+
+<!-- ============================ 1d ============================ -->
+<div class="dv-opt" id="1d">
+<div class="dv-olabel"><a class="dv-oid" href="#1d">1d</a>Gallery print — sticky photo, floating frames · scroll inside ↓</div>
+<div class="dv-card" style="width:1180px">
+<div data-screen-label="1d Gallery print" style="position:relative;height:720px;background:#f7f6f4;overflow:hidden">
+{{ bgD }}
+<div data-scroll="d" style="position:absolute;inset:0;overflow-y:auto;overflow-x:hidden">
+  <div style="position:relative;z-index:2">
+    <div style="position:sticky;top:0;z-index:6;display:flex;justify-content:center;padding:15px;background:rgba(247,246,244,.85);backdrop-filter:blur(12px);border-bottom:1px solid rgba(31,30,28,.07)">
+      <div style="display:flex;align-items:center;gap:9px"><div style="width:15px;height:15px;border-radius:50%;border:2px solid #1f1e1c;display:grid;place-items:center"><div style="width:5px;height:5px;border-radius:50%;background:#1f1e1c"></div></div><span style="font-family:'Instrument Serif',serif;font-style:italic;font-size:21px">Lightnotes</span></div>
+    </div>
+    <div style="text-align:center;padding:48px 40px 6px">
+      <h1 style="margin:0;font-family:'Instrument Serif',serif;font-weight:400;font-size:46px;line-height:1.06">Your photo, <em>annotated</em>.</h1>
+      <p style="margin:14px auto 0;max-width:460px;font-size:15.5px;line-height:1.6;color:#6e6a64">Pin the print up on the left; read the develop notes beside it.</p>
+      <div style="margin:20px auto 0;display:inline-flex;align-items:center;gap:8px;border:1.5px dashed rgba(31,30,28,.3);border-radius:999px;padding:9px 18px;font-size:12.5px;color:#6e6a64;cursor:pointer;background:rgba(255,255,255,.6);transition:all .2s ease" style-hover="background:#ffffff;color:#1f1e1c">Drop a RAW to start — showing the sample</div>
+    </div>
+    <div style="display:grid;grid-template-columns:460px 1fr;gap:52px;align-items:start;padding:34px 64px 90px">
+      <div style="position:sticky;top:86px">
+        <div style="position:relative">
+          <div style="position:absolute;inset:12px -14px -14px 14px;background:#ffffff;border:1px solid rgba(31,30,28,.08);border-radius:6px;transform:rotate(2.4deg)"></div>
+          <div style="position:relative;background:#ffffff;border:1px solid rgba(31,30,28,.08);border-radius:6px;box-shadow:0 30px 70px -30px rgba(31,30,28,.3);padding:16px 16px 50px;transform:rotate(-1.6deg)">
+            <div style="height:320px;border-radius:3px;background:repeating-linear-gradient(45deg,#eceae6 0px,#eceae6 9px,#f4f2ef 9px,#f4f2ef 18px);display:grid;place-items:center"><span style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#8a867f;background:rgba(255,255,255,.78);padding:4px 9px;border-radius:6px">RAW preview — drop photo here</span></div>
+            <div style="position:absolute;left:0;right:0;bottom:16px;text-align:center;font-family:ui-monospace,Menlo,monospace;font-size:11px;color:#8a867f">DSC_4127.NEF · ISO 100 · ƒ/8 · 1/250 s</div>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:center;gap:8px;margin-top:28px;flex-wrap:wrap">
+          <span style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;font-weight:600;background:#f1efeb;padding:4px 9px;border-radius:6px;color:#6e6a64">45.7 MP</span>
+          <span style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;font-weight:600;background:#f1efeb;padding:4px 9px;border-radius:6px;color:#6e6a64">Nikon Z 7 II</span>
+          <span style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;font-weight:600;background:#f1efeb;padding:4px 9px;border-radius:6px;color:#6e6a64">24 mm ƒ/1.8</span>
+        </div>
+      </div>
+      <div>
+        <div style="display:flex;align-items:baseline;gap:14px"><h3 style="margin:0;font-family:'Instrument Serif',serif;font-style:italic;font-weight:400;font-size:30px">The develop notes</h3></div>
+        <p style="margin:10px 0 0;max-width:520px;font-size:14.5px;line-height:1.6;color:#6e6a64">About ⅔ of a stop under with a warm cast — recoverable sky, clean shadows. Twelve moves, top to bottom.</p>
+        <sc-for list="{{ groups }}" as="g" hint-placeholder-count="3">
+          <div style="background:#f1efeb;border-radius:22px;padding:26px 30px;margin-top:18px">
+            <div style="display:flex;align-items:baseline;justify-content:space-between;gap:16px">
+              <div style="display:flex;align-items:baseline;gap:14px">
+                <span style="font-family:ui-monospace,Menlo,monospace;font-size:12px;color:#a09c94">{{ g.n }}</span>
+                <h3 style="margin:0;font-family:'Instrument Serif',serif;font-style:italic;font-weight:400;font-size:26px">{{ g.name }}</h3>
+              </div>
+              <span style="font-size:11px;letter-spacing:1.8px;text-transform:uppercase;color:#a09c94;font-weight:600">{{ g.tag }}</span>
+            </div>
+            <sc-for list="{{ g.items }}" as="it" hint-placeholder-count="4">
+              <div style="display:grid;grid-template-columns:140px 180px 1fr;gap:16px;align-items:baseline;padding:12px 0;border-top:1px solid rgba(31,30,28,.08)">
+                <span style="font-size:13.5px;font-weight:600">{{ it.k }}</span>
+                <span><span style="font-family:ui-monospace,Menlo,monospace;font-size:12.5px;font-weight:600;background:#ffffff;border-radius:7px;padding:3px 9px;white-space:nowrap">{{ it.v }}</span></span>
+                <span style="font-size:13.5px;line-height:1.55;color:#6e6a64">{{ it.d }}</span>
+              </div>
+            </sc-for>
+          </div>
+        </sc-for>
+        <div style="margin-top:24px;font-family:'Instrument Serif',serif;font-style:italic;font-size:17px;color:#6e6a64">— starting points, not laws. Trust your eye.</div>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+</div>
+</div>
+
+<!-- ============================ 1e ============================ -->
+<div class="dv-opt" id="1e">
+<div class="dv-olabel"><a class="dv-oid" href="#1e">1e</a>Editor’s note — advice as a letter, iris watermark · scroll inside ↓</div>
+<div class="dv-card" style="width:1050px">
+<div data-screen-label="1e Editor's note" style="position:relative;height:720px;background:#f6f5f2;overflow:hidden">
+{{ bgE }}
+<div data-scroll="e" style="position:absolute;inset:0;overflow-y:auto;overflow-x:hidden">
+  <div style="position:relative;z-index:2">
+    <div style="position:sticky;top:0;z-index:6;display:flex;justify-content:center;padding:15px;background:rgba(246,245,242,.85);backdrop-filter:blur(12px);border-bottom:1px solid rgba(31,30,28,.07)">
+      <div style="display:flex;align-items:center;gap:9px"><div style="width:15px;height:15px;border-radius:50%;border:2px solid #1f1e1c;display:grid;place-items:center"><div style="width:5px;height:5px;border-radius:50%;background:#1f1e1c"></div></div><span style="font-family:'Instrument Serif',serif;font-style:italic;font-size:21px">Lightnotes</span></div>
+    </div>
+    <div style="text-align:center;padding:56px 40px 0">
+      <div style="font-size:11.5px;letter-spacing:2.4px;text-transform:uppercase;color:#8a867f;font-weight:600">Your recipe, in plain words</div>
+      <h1 style="margin:16px 0 0;font-family:'Instrument Serif',serif;font-style:italic;font-weight:400;font-size:52px;line-height:1.05">A note about your photo.</h1>
+      <p style="margin:16px auto 0;max-width:500px;font-size:15.5px;line-height:1.6;color:#6e6a64">We read the RAW so the advice reads like a friend. Drop yours in to get a note of your own — this one’s for the sample.</p>
+    </div>
+    <div style="max-width:660px;margin:40px auto 0;background:#fffefc;border:1px solid rgba(31,30,28,.09);border-radius:26px;box-shadow:0 40px 90px -45px rgba(31,30,28,.25);padding:50px 58px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:14px;padding-bottom:20px;border-bottom:1px solid rgba(31,30,28,.08)">
+        <span style="font-size:11px;font-weight:600;letter-spacing:1.6px;text-transform:uppercase;background:#f1efeb;border-radius:999px;padding:6px 13px;color:#6e6a64">From your Lightnotes editor</span>
+        <span style="font-family:ui-monospace,Menlo,monospace;font-size:11.5px;color:#a09c94">DSC_4127.NEF · 8 Jul 2026</span>
+      </div>
+      <div style="font-family:'Instrument Serif',serif;font-size:19px;line-height:1.8;color:#2a2925">
+        <p style="margin:24px 0 0">Hi — lovely frame. You caught it about two-thirds of a stop shy, and the afternoon sun left it warmer than life. Nothing here that six unhurried minutes in Lightroom won’t polish.</p>
+        <div style="margin:28px 0 0"><span style="font-family:'Instrument Sans',system-ui,sans-serif;font-size:11px;font-weight:600;letter-spacing:1.6px;text-transform:uppercase;background:#f1efeb;border-radius:999px;padding:6px 13px;color:#6e6a64">01 · Exposure</span></div>
+        <p style="margin:14px 0 0">Start with light. Nudge <strong style="font-family:ui-monospace,Menlo,monospace;font-weight:600;font-size:13.5px;background:#f1efeb;border-radius:6px;padding:2px 7px;white-space:nowrap">Exposure +0.65</strong>, then pull <strong style="font-family:ui-monospace,Menlo,monospace;font-weight:600;font-size:13.5px;background:#f1efeb;border-radius:6px;padding:2px 7px;white-space:nowrap">Highlights −38</strong> so the sky keeps its drama. Lift <strong style="font-family:ui-monospace,Menlo,monospace;font-weight:600;font-size:13.5px;background:#f1efeb;border-radius:6px;padding:2px 7px;white-space:nowrap">Shadows +22</strong> — there’s clean data hiding in the foreground — and set honest endpoints with <strong style="font-family:ui-monospace,Menlo,monospace;font-weight:600;font-size:13.5px;background:#f1efeb;border-radius:6px;padding:2px 7px;white-space:nowrap">Whites +8</strong> and <strong style="font-family:ui-monospace,Menlo,monospace;font-weight:600;font-size:13.5px;background:#f1efeb;border-radius:6px;padding:2px 7px;white-space:nowrap">Blacks −10</strong>, holding ⌥ to watch for clipping.</p>
+        <div style="margin:28px 0 0"><span style="font-family:'Instrument Sans',system-ui,sans-serif;font-size:11px;font-weight:600;letter-spacing:1.6px;text-transform:uppercase;background:#f1efeb;border-radius:999px;padding:6px 13px;color:#6e6a64">02 · Color</span></div>
+        <p style="margin:14px 0 0">Now color. Cool the white balance from <strong style="font-family:ui-monospace,Menlo,monospace;font-weight:600;font-size:13.5px;background:#f1efeb;border-radius:6px;padding:2px 7px;white-space:nowrap">5500 K → 5150 K</strong> and add <strong style="font-family:ui-monospace,Menlo,monospace;font-weight:600;font-size:13.5px;background:#f1efeb;border-radius:6px;padding:2px 7px;white-space:nowrap">Tint +4</strong> against the foliage bounce. <strong style="font-family:ui-monospace,Menlo,monospace;font-weight:600;font-size:13.5px;background:#f1efeb;border-radius:6px;padding:2px 7px;white-space:nowrap">Vibrance +14</strong> wakes the quiet tones; leave Saturation alone. In HSL, take <strong style="font-family:ui-monospace,Menlo,monospace;font-weight:600;font-size:13.5px;background:#f1efeb;border-radius:6px;padding:2px 7px;white-space:nowrap">Blue luminance −12</strong> to deepen the sky, and <strong style="font-family:ui-monospace,Menlo,monospace;font-weight:600;font-size:13.5px;background:#f1efeb;border-radius:6px;padding:2px 7px;white-space:nowrap">Orange saturation −6</strong> to keep the earth honest.</p>
+        <div style="margin:28px 0 0"><span style="font-family:'Instrument Sans',system-ui,sans-serif;font-size:11px;font-weight:600;letter-spacing:1.6px;text-transform:uppercase;background:#f1efeb;border-radius:999px;padding:6px 13px;color:#6e6a64">03 · Detail</span></div>
+        <p style="margin:14px 0 0">Finish gently. <strong style="font-family:ui-monospace,Menlo,monospace;font-weight:600;font-size:13.5px;background:#f1efeb;border-radius:6px;padding:2px 7px;white-space:nowrap">Sharpening 42 · r 1.0 · mask 65</strong>, a whisper of <strong style="font-family:ui-monospace,Menlo,monospace;font-weight:600;font-size:13.5px;background:#f1efeb;border-radius:6px;padding:2px 7px;white-space:nowrap">Noise reduction 12</strong>, and tick <strong style="font-family:ui-monospace,Menlo,monospace;font-weight:600;font-size:13.5px;background:#f1efeb;border-radius:6px;padding:2px 7px;white-space:nowrap">Remove chromatic aberration</strong> for the branch fringing. <strong style="font-family:ui-monospace,Menlo,monospace;font-weight:600;font-size:13.5px;background:#f1efeb;border-radius:6px;padding:2px 7px;white-space:nowrap">Texture +6 · Clarity +4</strong> for bite, and if it feels right, a <strong style="font-family:ui-monospace,Menlo,monospace;font-weight:600;font-size:13.5px;background:#f1efeb;border-radius:6px;padding:2px 7px;white-space:nowrap">Vignette −8</strong> to hold the eye.</p>
+        <p style="margin:26px 0 0">If it still feels shy of finished, walk away for ten minutes and look again. It won’t be.</p>
+        <p style="margin:30px 0 0;font-style:italic;font-size:23px">Happy developing, — L.</p>
+      </div>
+      <div style="margin-top:26px;padding-top:18px;border-top:1px solid rgba(31,30,28,.08);font-size:13px;line-height:1.6;color:#8a867f">P.S. These are starting points, not laws — trust your eye over my math.</div>
+    </div>
+    <div style="display:flex;align-items:center;justify-content:center;gap:12px;margin:30px 0 90px">
+      <button type="button" onClick="{{ copyE }}" style="border:none;cursor:pointer;background:#1f1e1c;color:#f7f6f4;border-radius:999px;padding:12px 22px;font-size:13.5px;font-weight:500;transition:all .2s ease" style-hover="background:#000000;transform:translateY(-1px)">{{ copyLabelE }}</button>
+      <button type="button" style="cursor:pointer;background:transparent;border:1px solid rgba(31,30,28,.25);border-radius:999px;padding:11px 20px;font-size:13.5px;font-weight:500;color:#1f1e1c;transition:all .2s ease" style-hover="background:#ffffff">Analyze another RAW</button>
+    </div>
+  </div>
+</div>
+</div>
+</div>
+</div>
+
+</div>
+<p class="dv-next">Try next: “make <a class="dv-oid" href="#1a">1a</a> the real app, full-screen” · “mix <a class="dv-oid" href="#1c">1c</a>’s masthead with <a class="dv-oid" href="#1e">1e</a>’s letter” · “bigger, bolder motion” · “darker charcoal take”</p>
+</section>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;motion&quot;:{&quot;editor&quot;:&quot;range&quot;,&quot;default&quot;:1,&quot;min&quot;:0,&quot;max&quot;:2,&quot;step&quot;:0.25,&quot;unit&quot;:&quot;×&quot;,&quot;tsType&quot;:&quot;number&quot;,&quot;section&quot;:&quot;Background&quot;},&quot;grain&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:true,&quot;tsType&quot;:&quot;boolean&quot;,&quot;section&quot;:&quot;Background&quot;}}">
+class Component extends DCLogic {
+  state = { stage: 'idle', copied: {} };
+  layers = {};
+  offsets = { a: 0, b: 0, c: 0, d: 0, e: 0 };
+
+  groupsData = [
+    { n: '01', name: 'Exposure', tag: 'Tone & light', intro: 'The frame is about two-thirds of a stop under. Everything here is recoverable — lift it gently.', items: [
+      { k: 'Exposure', v: '+0.65', d: 'Lifts the midtones back to where your eye expected them.' },
+      { k: 'Highlights', v: '−38', d: 'Brings the sky back without flattening the clouds.' },
+      { k: 'Shadows', v: '+22', d: 'Opens the foreground; the RAW has clean data down there.' },
+      { k: 'Whites · Blacks', v: '+8 · −10', d: 'Sets honest white and black points — hold ⌥ to watch for clipping.' } ] },
+    { n: '02', name: 'Color', tag: 'White balance & hue', intro: 'Late-afternoon light left a warm cast. Cool it slightly and let the quiet colors speak.', items: [
+      { k: 'Temperature', v: '5500 K → 5150 K', d: 'Neutralizes the cast but keeps a hint of golden hour.' },
+      { k: 'Tint', v: '+4', d: 'Counters a faint green bounce from the foliage.' },
+      { k: 'Vibrance', v: '+14', d: 'Boosts the muted tones while protecting sky and skin. Leave Saturation at 0.' },
+      { k: 'HSL · Blue', v: 'luminance −12', d: 'Deepens the sky so the clouds read.' },
+      { k: 'HSL · Orange', v: 'saturation −6', d: 'Keeps the earth tones from going brassy.' } ] },
+    { n: '03', name: 'Detail', tag: 'Sharpening & finish', intro: 'ISO 100 means the file is clean — sharpen with a mask and finish lightly.', items: [
+      { k: 'Sharpening', v: '42 · r 1.0 · mask 65', d: 'Crisp edges, untouched smooth areas — hold ⌥ while dragging Masking.' },
+      { k: 'Noise · Luminance', v: '12', d: 'A whisper is enough at base ISO.' },
+      { k: 'Chromatic aberration', v: 'Remove ✓', d: 'Clears faint magenta fringing on the branches.' },
+      { k: 'Texture · Clarity', v: '+6 · +4', d: 'A gentle bite in the midtones.' },
+      { k: 'Vignette', v: '−8', d: 'Optional — a quiet frame that draws the eye inward.' } ] } ];
+
+  metaRowsData = [
+    { k: 'File', v: 'DSC_4127.NEF' },
+    { k: 'Camera', v: 'Nikon Z 7 II' },
+    { k: 'Lens', v: 'NIKKOR 24 mm ƒ/1.8' },
+    { k: 'Exposure', v: 'ISO 100 · ƒ/8 · 1/250 s' },
+    { k: 'Size', v: '45.7 MP · 52.4 MB' } ];
+
+  GRAIN = 'url("data:image/svg+xml;utf8,<svg xmlns=\'http://www.w3.org/2000/svg\' width=\'180\' height=\'180\'><filter id=\'n\'><feTurbulence type=\'fractalNoise\' baseFrequency=\'0.8\' numOctaves=\'2\' stitchTiles=\'stitch\'/></filter><rect width=\'180\' height=\'180\' filter=\'url(%23n)\' opacity=\'0.55\'/></svg>")';
+
+  componentDidMount() {
+    ['a', 'b', 'c', 'd', 'e'].forEach((k) => {
+      const sc = document.querySelector('[data-scroll="' + k + '"]');
+      if (!sc) return;
+      sc.onscroll = () => {
+        const st = sc.scrollTop;
+        this.offsets[k] = st;
+        (this.layers[k] || []).forEach((L) => {
+          if (L.el) L.el.style.transform = 'translate3d(0,' + (-st * L.rate).toFixed(1) + 'px,0)';
+        });
+      };
+    });
+  }
+
+  componentWillUnmount() { clearTimeout(this._t); clearTimeout(this._c); }
+
+  recipeText() {
+    return 'LIGHTNOTES RECIPE — DSC_4127.NEF\n\n' + this.groupsData.map((g) =>
+      g.n + ' ' + g.name.toUpperCase() + '\n' + g.items.map((i) => '  • ' + i.k + ': ' + i.v + ' — ' + i.d).join('\n')
+    ).join('\n\n');
+  }
+
+  copyFor = (k) => {
+    try { if (navigator.clipboard) navigator.clipboard.writeText(this.recipeText()); } catch (e) {}
+    this.setState((s) => ({ copied: Object.assign({}, s.copied, { [k]: true }) }));
+    clearTimeout(this._c);
+    this._c = setTimeout(() => this.setState({ copied: {} }), 1800);
+  };
+
+  analyze = () => {
+    if (this.state.stage !== 'idle') return;
+    this.setState({ stage: 'analyzing' });
+    clearTimeout(this._t);
+    this._t = setTimeout(() => {
+      this.setState({ stage: 'done' });
+      const sc = document.querySelector('[data-scroll="a"]');
+      if (sc) setTimeout(() => { try { sc.scrollTo({ top: 330, behavior: 'smooth' }); } catch (e) { sc.scrollTop = 330; } }, 150);
+    }, 1600);
+  };
+
+  reset = () => {
+    this.setState({ stage: 'idle', copied: {} });
+    const sc = document.querySelector('[data-scroll="a"]');
+    if (sc) { try { sc.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) { sc.scrollTop = 0; } }
+  };
+
+  renderVals() {
+    const h = React.createElement;
+    const rawM = this.props.motion;
+    const mVal = (rawM === undefined || rawM === null) ? 1 : Number(rawM);
+    const off = !(mVal > 0.01);
+    const m = off ? 1 : mVal;
+    const useGrain = (this.props.grain === undefined || this.props.grain === null) ? true : !!this.props.grain;
+
+    this.layers = { a: [], b: [], c: [], d: [], e: [] };
+
+    const anim = (name, dur, delay, ease) => off ? 'none' : (name + ' ' + (dur / m).toFixed(2) + 's ' + (ease || 'ease-in-out') + ' ' + (delay || 0) + 's infinite');
+    const layer = (k, rate, pos, child) => {
+      const rec = { rate: rate, el: null };
+      this.layers[k].push(rec);
+      const style = Object.assign({ position: 'absolute', transform: 'translate3d(0,' + (-this.offsets[k] * rate).toFixed(1) + 'px,0)', willChange: 'transform', pointerEvents: 'none' }, pos);
+      return h('div', { key: k + '-' + this.layers[k].length, ref: (el) => { if (el) rec.el = el; }, style: style }, child);
+    };
+    const drift = (child, dur, delay, name) => h('div', { style: { animation: anim(name || 'kfDrift', dur, delay) } }, child);
+    const ring = (s, w, op) => h('div', { style: { width: s, height: s, borderRadius: '50%', border: w + 'px solid rgba(31,30,28,' + op + ')' } });
+    const dot = (s, blur, color) => h('div', { style: { width: s, height: s, borderRadius: '50%', background: color, filter: 'blur(' + blur + 'px)' } });
+    const frame = (w, hh, rot, op) => h('div', { style: { width: w, height: hh, borderRadius: 14, border: '1.5px solid rgba(31,30,28,' + op + ')', background: 'rgba(255,255,255,.35)', transform: 'rotate(' + rot + 'deg)', boxShadow: '0 18px 40px rgba(31,30,28,.05)' } });
+    const wash = (s, color) => h('div', { style: { width: s, height: s, borderRadius: '50%', background: 'radial-gradient(circle, ' + color + ' 0%, rgba(255,255,255,0) 65%)' } });
+    const iris = (s, op) => {
+      const blades = [];
+      for (let i = 0; i < 6; i++) {
+        blades.push(h('div', { key: i, style: { position: 'absolute', left: '50%', top: '50%', width: s * 0.36, height: 1.5, marginLeft: -s * 0.18, background: 'rgba(31,30,28,' + op + ')', transform: 'rotate(' + (i * 60) + 'deg) translate(' + (s * 0.07) + 'px,' + (-s * 0.21) + 'px)' } }));
+      }
+      return h('div', { style: { position: 'relative', width: s, height: s, borderRadius: '50%', border: '1.5px solid rgba(31,30,28,' + op + ')' } }, blades);
+    };
+    const grainEl = (op) => useGrain ? h('div', { style: { position: 'absolute', inset: '-12%', backgroundImage: this.GRAIN, backgroundSize: '180px 180px', opacity: op, filter: 'grayscale(1)', mixBlendMode: 'multiply', animation: anim('kfGrain', 0.8, 0, 'steps(2)'), pointerEvents: 'none' } }) : null;
+    const bgWrap = (children) => h('div', { style: { position: 'absolute', inset: 0, overflow: 'hidden', pointerEvents: 'none' } }, children);
+
+    const bgA = bgWrap([
+      layer('a', 0.05, { left: '50%', top: -340, marginLeft: -460 }, wash(920, 'rgba(255,255,255,.85)')),
+      layer('a', 0.1, { right: -210, top: 90 }, drift(ring(640, 1.2, 0.06), 34)),
+      layer('a', 0.2, { right: 30, top: -70 }, drift(iris(380, 0.07), 27, 1)),
+      layer('a', 0.32, { left: -64, top: 470 }, drift(iris(200, 0.1), 21, 0, 'kfDrift2')),
+      layer('a', 0.26, { left: 150, top: 180 }, drift(ring(110, 1.5, 0.14), 17, 0.6, 'kfDrift2')),
+      layer('a', 0.42, { left: 110, top: 850 }, drift(dot(320, 70, 'rgba(255,255,255,.8)'), 26)),
+      layer('a', 0.16, { right: 120, top: 940 }, drift(iris(260, 0.06), 30, 2)),
+      grainEl(0.045) ]);
+
+    const bgB = bgWrap([
+      layer('b', 0.14, { right: -90, top: 50 }, drift(dot(430, 90, 'rgba(31,30,28,.05)'), 30)),
+      layer('b', 0.26, { right: 230, top: 360 }, drift(dot(260, 60, 'rgba(255,255,255,.95)'), 24, 0, 'kfDrift2')),
+      layer('b', 0.33, { right: 110, top: 760 }, drift(ring(210, 1.2, 0.09), 20)),
+      layer('b', 0.38, { left: 60, top: 620 }, drift(dot(170, 45, 'rgba(31,30,28,.06)'), 18, 0.5, 'kfDrift2')),
+      layer('b', 0.2, { left: -70, top: 1020 }, drift(dot(300, 75, 'rgba(255,255,255,.9)'), 28)),
+      layer('b', 0.12, { left: 340, top: 130 }, drift(iris(150, 0.06), 32, 1)),
+      grainEl(0.04) ]);
+
+    const bgC = bgWrap([
+      layer('c', 0.1, { right: -170, top: -190 }, drift(wash(760, 'rgba(255,255,255,.95)'), 36)),
+      layer('c', 0.16, { left: -320, top: 330 }, drift(ring(840, 1, 0.05), 40, 0, 'kfDrift2')),
+      layer('c', 0.24, { right: 200, top: 640 }, drift(iris(220, 0.06), 26, 1)),
+      layer('c', 0.08, { left: 200, top: 980 }, wash(600, 'rgba(31,30,28,.04)')),
+      grainEl(0.075) ]);
+
+    const bgD = bgWrap([
+      layer('d', 0.16, { right: 70, top: 120 }, drift(frame(250, 180, -7, 0.1), 26)),
+      layer('d', 0.3, { left: 34, top: 330 }, drift(frame(150, 110, 5, 0.12), 21, 0, 'kfDrift2')),
+      layer('d', 0.12, { right: -80, top: 700 }, drift(frame(330, 240, 3, 0.07), 32, 1)),
+      layer('d', 0.36, { left: 150, top: 920 }, drift(dot(260, 65, 'rgba(255,255,255,.85)'), 24)),
+      layer('d', 0.22, { left: -60, top: 60 }, drift(ring(180, 1.2, 0.08), 28, 0.5, 'kfDrift2')),
+      grainEl(0.045) ]);
+
+    const bgE = bgWrap([
+      layer('e', 0.07, { right: -280, top: 120 }, h('div', { style: { animation: anim('kfSpin', 240, 0, 'linear') } }, iris(880, 0.05))),
+      layer('e', 0.1, { left: -220, top: -170 }, drift(wash(720, 'rgba(255,255,255,.8)'), 34)),
+      layer('e', 0.2, { left: 180, top: 820 }, drift(wash(560, 'rgba(31,30,28,.05)'), 30, 0, 'kfDrift2')),
+      layer('e', 0.3, { left: 70, top: 250 }, drift(iris(150, 0.09), 22, 1)),
+      grainEl(0.04) ]);
+
+    const spinner = h('div', { style: { width: 34, height: 34, borderRadius: '50%', border: '2.5px solid rgba(31,30,28,.15)', borderTopColor: '#1f1e1c', animation: 'kfSpin .85s linear infinite' } });
+
+    const st = this.state.stage;
+    return {
+      groups: this.groupsData,
+      metaRows: this.metaRowsData,
+      bgA: bgA, bgB: bgB, bgC: bgC, bgD: bgD, bgE: bgE,
+      spinner: spinner,
+      aIdle: st === 'idle',
+      aAnalyzing: st === 'analyzing',
+      aDone: st === 'done',
+      aShowIntro: st !== 'done',
+      analyzeA: this.analyze,
+      resetA: this.reset,
+      copyA: () => this.copyFor('a'),
+      copyB: () => this.copyFor('b'),
+      copyE: () => this.copyFor('e'),
+      copyLabelA: this.state.copied.a ? 'Copied ✓' : 'Copy recipe',
+      copyLabelB: this.state.copied.b ? 'Copied ✓' : 'Copy the recipe',
+      copyLabelE: this.state.copied.e ? 'Copied ✓' : 'Copy these notes'
+    };
+  }
+}
+</script>
+</body>
+</html>
