@@ -31,7 +31,7 @@
 ## How to run / build / test
 - Start: `.venv/bin/python -m uvicorn app.main:app --port 8000` (smoke check expects HTTP 200 at `http://localhost:8000/health`)
 - Test:  `.venv/bin/python -m pytest --cov=app`
-- Migrate: none — no data store (see Stack: Data stores).
+- Migrate: none — idempotent `app/db/schema.sql` bootstrap runs on first use; delete `var/` to reset (see Stack: Migration tool).
 - Deploy: CI on merge — post-merge workflows in `.github/workflows/`; see the ci-conventions + delivery-conventions skills.
 
 ## Frontend design source

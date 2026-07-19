@@ -1,18 +1,18 @@
 {
-  "generated_at": "2026-07-19T04:54:56Z",
+  "generated_at": "2026-07-19T21:55:14Z",
   "assurance": "standard",
   "stages": {
     "debugging": {
-      "invocations": 3,
+      "invocations": 6,
       "attempts_max": 3,
-      "caps": 0,
+      "caps": 1,
       "models": [
         "opus"
       ],
       "last_status": "pass"
     },
     "deployment": {
-      "invocations": 5,
+      "invocations": 7,
       "attempts_max": 5,
       "caps": 0,
       "models": [
@@ -30,9 +30,9 @@
       "last_status": "pass"
     },
     "documentation": {
-      "invocations": 2,
-      "attempts_max": 2,
-      "caps": 1,
+      "invocations": 6,
+      "attempts_max": 4,
+      "caps": 2,
       "models": [
         "sonnet"
       ],
@@ -66,8 +66,8 @@
       "last_status": "pass"
     },
     "security": {
-      "invocations": 7,
-      "attempts_max": 4,
+      "invocations": 11,
+      "attempts_max": 8,
       "caps": 1,
       "models": [
         "opus"
@@ -75,8 +75,8 @@
       "last_status": "clean"
     },
     "testing": {
-      "invocations": 7,
-      "attempts_max": 5,
+      "invocations": 11,
+      "attempts_max": 6,
       "caps": 1,
       "models": [
         "sonnet"
@@ -85,8 +85,8 @@
     }
   },
   "totals": {
-    "log_lines": 72,
-    "capped_lines": 14,
+    "log_lines": 89,
+    "capped_lines": 16,
     "loop_cap_events": 0,
     "suspected_underlog": 0
   },
@@ -96,8 +96,8 @@
   ],
   "first_pass_clean": false,
   "post_deploy_remediation": {
-    "lines": 36,
-    "caps": 11,
+    "lines": 53,
+    "caps": 13,
     "branches": [
       "feature-2-accounts-photo-history"
     ]
