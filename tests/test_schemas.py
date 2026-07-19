@@ -2,7 +2,10 @@
 
 Covers T4 / AC2, AC3, AC6: focal/light Literal allowlists reject out-of-enum
 values, and the AnalysisResult/RecipeResponse shape enforces the plan's
-{t}|{c} segment union and the four-vibe structure.
+{t}|{c} segment union and the four-vibe structure. Also covers AC28 (T8):
+per-contract cases for every boundary-input schema plan.md's validation
+contracts table names — PhotoListQuery, RerunRequest, DeleteConfirm, and
+the shared NoQueryParams NO-PARAMS schema.
 """
 
 import pytest
@@ -12,7 +15,11 @@ from app.schemas import (
     AnalysisResult,
     AnalyzeForm,
     ChipSegment,
+    DeleteConfirm,
+    NoQueryParams,
+    PhotoListQuery,
     RecipeResponse,
+    RerunRequest,
     Section,
     TextSegment,
     VibeContent,
@@ -183,3 +190,148 @@ def test_analysis_result_adds_server_controlled_file_and_date():
     assert result.file == "sunset.jpg"
     assert result.date == "13 Jul 2026"
     assert result.vibes.natural.sections[0].segs[0].t == "Try pulling"
+
+
+# ---------------------------------------------------------------------------
+# PhotoListQuery — GET /api/photos' cursor (anchored charset) + limit (1-50)
+# ---------------------------------------------------------------------------
+
+
+def test_photo_list_query_defaults():
+    """No cursor, default limit 20."""
+    query = PhotoListQuery()
+
+    assert query.cursor is None
+    assert query.limit == 20
+
+
+@pytest.mark.parametrize(
+    "cursor",
+    ["A", "abc123_-=XYZ", "a" * 256],
+)
+def test_photo_list_query_accepts_charset_allowlisted_cursor(cursor):
+    """A cursor matching the anchored base64url-ish charset is accepted at
+    the schema layer (semantic re-validation after decoding is
+    app/services/photos.py::decode_cursor's separate job — AC17's second
+    validation stage)."""
+    assert PhotoListQuery(cursor=cursor).cursor == cursor
+
+
+@pytest.mark.parametrize(
+    "injection_shaped_cursor",
+    ["'; DROP TABLE photos;--", "has spaces", "has/slash", "a" * 257],
+)
+def test_photo_list_query_rejects_out_of_charset_cursor(injection_shaped_cursor):
+    """A cursor outside the anchored charset (including anything
+    injection-shaped, or over the 256-char bound) is rejected before it can
+    ever reach base64url-decoding or SQL."""
+    with pytest.raises(ValidationError):
+        PhotoListQuery(cursor=injection_shaped_cursor)
+
+
+@pytest.mark.parametrize("limit", [1, 20, 50])
+def test_photo_list_query_accepts_limit_in_bounds(limit):
+    """1-50 inclusive is the whole allowed range."""
+    assert PhotoListQuery(limit=limit).limit == limit
+
+
+@pytest.mark.parametrize("out_of_bounds_limit", [0, -1, 51, 1000])
+def test_photo_list_query_rejects_limit_out_of_bounds(out_of_bounds_limit):
+    """Outside 1-50 is rejected — never silently clamped."""
+    with pytest.raises(ValidationError):
+        PhotoListQuery(limit=out_of_bounds_limit)
+
+
+def test_photo_list_query_rejects_unknown_fields():
+    """extra='forbid' — an unexpected field (e.g. a stray `?owner_uid=`) is
+    rejected, not silently dropped or ignored (the F4-01 escape shape)."""
+    with pytest.raises(ValidationError):
+        PhotoListQuery(cursor=None, limit=20, owner_uid="not-a-real-field")
+
+
+# ---------------------------------------------------------------------------
+# RerunRequest — POST /api/photos/{id}/rerun's optional {focal, light} body
+# ---------------------------------------------------------------------------
+
+
+def test_rerun_request_defaults_to_auto():
+    """A missing body / empty object defaults both fields to 'auto' (the
+    route treats None the same way — see app/routes/photos.py::rerun_photo)."""
+    body = RerunRequest()
+
+    assert body.focal == "auto"
+    assert body.light == "auto"
+
+
+def test_rerun_request_accepts_allowlisted_values():
+    """The SAME allowlisted enums AnalyzeForm uses — reused, not
+    reimplemented."""
+    body = RerunRequest(focal="85", light="side")
+
+    assert body.focal == "85"
+    assert body.light == "side"
+
+
+def test_rerun_request_rejects_out_of_enum_focal():
+    """An out-of-allowlist focal value is rejected before it could ever
+    reach the Claude prompt."""
+    with pytest.raises(ValidationError):
+        RerunRequest(focal="not-a-real-focal")
+
+
+def test_rerun_request_rejects_unknown_fields():
+    """extra='forbid' — an unexpected field is rejected."""
+    with pytest.raises(ValidationError):
+        RerunRequest(focal="auto", light="auto", bogus="nope")
+
+
+# ---------------------------------------------------------------------------
+# DeleteConfirm — DELETE /api/account's typed confirmation body
+# ---------------------------------------------------------------------------
+
+
+def test_delete_confirm_accepts_the_exact_literal():
+    """The one accepted value, verbatim."""
+    assert DeleteConfirm(confirm="DELETE MY ACCOUNT").confirm == "DELETE MY ACCOUNT"
+
+
+@pytest.mark.parametrize(
+    "near_miss",
+    ["delete my account", "DELETE MY ACCOUNT ", " DELETE MY ACCOUNT", "Delete My Account", "yes", ""],
+)
+def test_delete_confirm_rejects_any_near_miss(near_miss):
+    """Anything other than the exact typed string is rejected — the whole
+    point of a typed confirmation (defends against a misclick, not a
+    replay; plan.md "History, detail, image, re-run, delete")."""
+    with pytest.raises(ValidationError):
+        DeleteConfirm(confirm=near_miss)
+
+
+def test_delete_confirm_requires_the_field():
+    """`confirm` has no default — a request with no body at all fails
+    FastAPI's automatic required-body validation before the route runs."""
+    with pytest.raises(ValidationError):
+        DeleteConfirm()
+
+
+def test_delete_confirm_rejects_unknown_fields():
+    """extra='forbid' — an unexpected field is rejected."""
+    with pytest.raises(ValidationError):
+        DeleteConfirm(confirm="DELETE MY ACCOUNT", extra_field="nope")
+
+
+# ---------------------------------------------------------------------------
+# NoQueryParams — the shared NO-PARAMS contract (AC28)
+# ---------------------------------------------------------------------------
+
+
+def test_no_query_params_accepts_nothing():
+    """The whole point: zero fields, zero query params expected."""
+    NoQueryParams()  # must not raise
+
+
+def test_no_query_params_rejects_any_field():
+    """extra='forbid' — literally any field is rejected, since none are
+    ever legitimate on a param-less endpoint."""
+    with pytest.raises(ValidationError):
+        NoQueryParams(debug="1")

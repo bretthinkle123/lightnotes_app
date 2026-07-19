@@ -11,8 +11,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.db import DatabaseUnavailableError
 from app.logging import get_logger
+from app.services.budget import BudgetUnavailable, ClaudeBudgetExceeded
 from app.services.decode import ImageTooLargeError, UnsupportedImageError
+from app.services.photos import PhotoLimitReached
+from app.services.rerun import RerunFailed
 
 log = get_logger()
 
@@ -25,6 +29,29 @@ class AnalysisUnavailable(RuntimeError):
     attempted when the letter can't be written)."""
 
 
+class Unauthorized(RuntimeError):
+    """Raised by `app/auth/guards.py::require_auth` on a missing,
+    malformed, expired, or wrong-audience/wrong-issuer bearer token. Maps
+    to 401. Deliberately generic — the exception's own message is never
+    echoed to the client (an attacker learning WHY a token was rejected is
+    an oracle for calibrating a forgery attempt, not a courtesy); the
+    distinguishing `reason` (expired/invalid/missing/wrong_audience/
+    wrong_issuer) is logged server-side only, by a later task (plan.md
+    "Logging", `auth.verify`), not surfaced here. AC29.
+    """
+
+
+class NotFound(RuntimeError):
+    """Raised when a requested resource doesn't exist OR exists but isn't
+    owned by the caller — deliberately the SAME exception for both cases
+    (a 403 would confirm existence; AC14 applies this uniformly across
+    detail/image/rerun/delete). Maps to 404 — the SAME code the generic
+    StarletteHTTPException 404 branch below already uses, so a genuinely
+    missing route and a genuinely missing/foreign resource are
+    indistinguishable to a client either way. AC29.
+    """
+
+
 _STATUS_BY_CODE = {
     "analysis_unavailable": 503,
     "rate_limited": 429,
@@ -32,6 +59,12 @@ _STATUS_BY_CODE = {
     "payload_too_large": 413,
     "unsupported_media_type": 415,
     "not_found": 404,
+    "unauthorized": 401,
+    "daily_cap_reached": 429,
+    "budget_unavailable": 503,
+    "storage_unavailable": 503,
+    "photo_limit_reached": 409,
+    "rerun_failed": 502,
     "internal": 500,
 }
 
@@ -115,6 +148,147 @@ def register_error_handlers(app: FastAPI) -> None:
         return build_error_envelope(
             "unsupported_media_type",
             "The uploaded file could not be read as a supported image format.",
+            request,
+        )
+
+    @app.exception_handler(ClaudeBudgetExceeded)
+    async def _handle_claude_budget_exceeded(request: Request, exc: ClaudeBudgetExceeded):
+        """The daily Claude call cap has been reached (or is configured to
+        0, a deliberate kill switch) — 429, never a crash. The reservation
+        in app/services/budget.py runs before the paid SDK call, so no
+        Claude call is ever made once this fires (plan.md "Spend control",
+        Layer 3; AC8/AC9)."""
+        log.warning(
+            "daily claude call cap reached",
+            operation="claude.budget.exceeded",
+            day=exc.day,
+            cap=exc.cap,
+        )
+        return build_error_envelope(
+            "daily_cap_reached",
+            "The daily analysis limit has been reached. Please try again tomorrow.",
+            request,
+        )
+
+    @app.exception_handler(BudgetUnavailable)
+    async def _handle_budget_unavailable(request: Request, exc: BudgetUnavailable):
+        """The local call-budget store could not be reached — 503,
+        fail-closed. No Claude call is made when this fires: the
+        reservation sits strictly before the SDK call inside the facade
+        (AC10)."""
+        cause = exc.__cause__
+        log.error(
+            "budget store error, refusing call",
+            operation="claude.budget.error",
+            error_type=type(cause).__name__ if cause is not None else type(exc).__name__,
+        )
+        return build_error_envelope(
+            "budget_unavailable",
+            "Analysis isn't available right now. Please try again shortly.",
+            request,
+        )
+
+    @app.exception_handler(DatabaseUnavailableError)
+    async def _handle_database_unavailable(request: Request, exc: DatabaseUnavailableError):
+        """The local SQLite file or its parent dir could not be opened
+        (e.g. an unwritable `var/`) — 503, fail-closed, never a 500. The DB
+        is only ever optional at process boot (AC1): a DB-dependent route
+        fails closed with a safe envelope instead of leaking an OSError or a
+        filesystem path. Registered at the envelope-facade altitude (not
+        wrapped per route) — the parallel of the BudgetUnavailable -> 503
+        handler above, with a parallel `storage_unavailable` code; only
+        app/services/budget.py wraps this error into its own domain type, so
+        every OTHER DB-dependent route (the /api/photos family) relies on
+        this handler to reach the documented 503."""
+        cause = exc.__cause__
+        log.error(
+            "database unavailable, refusing request",
+            operation=f"{request.method} {request.url.path}",
+            error_type=type(cause).__name__ if cause is not None else type(exc).__name__,
+        )
+        return build_error_envelope(
+            "storage_unavailable",
+            "Your photos aren't available right now. Please try again shortly.",
+            request,
+        )
+
+    @app.exception_handler(PhotoLimitReached)
+    async def _handle_photo_limit_reached(request: Request, exc: PhotoLimitReached):
+        """The caller's per-user photo cap (LIGHTNOTES_MAX_PHOTOS_PER_USER)
+        has been reached — 409, and NOTHING is evicted to make room (a hard
+        refusal is the product decision, not silent data loss; plan.md
+        "Per-user photo cap"). Checked before decode/metrics/the paid Claude
+        call, so this never follows wasted work. AC22."""
+        log.warning(
+            "per-user photo limit reached",
+            operation="photo.persist",
+            user_id=exc.owner_uid,
+            limit=exc.limit,
+        )
+        return build_error_envelope(
+            "photo_limit_reached",
+            "You've reached the maximum number of stored photos. Delete one to add another.",
+            request,
+        )
+
+    @app.exception_handler(Unauthorized)
+    async def _handle_unauthorized(request: Request, exc: Unauthorized):
+        """A missing/invalid/expired/wrong-scope bearer token — 401. The
+        exception's own message is deliberately never forwarded (see
+        Unauthorized's docstring for why); the client always gets the same
+        fixed, safe message regardless of the specific rejection reason.
+
+        NO LOGGING HERE BY DESIGN (unlike this file's other handlers):
+        plan.md's Logging table names this event `auth.verify` with a
+        `reason` field (expired/invalid/missing/wrong_audience/wrong_issuer)
+        only the raise site (app/auth/guards.py, which alone knows WHY a
+        given token was rejected) can supply — a later task
+        (`logging-conventions`' event set) adds that log call there, not a
+        generic one here that would have to be reworked once the reason is
+        available.
+        """
+        return build_error_envelope(
+            "unauthorized",
+            "Missing or invalid authentication token.",
+            request,
+        )
+
+    @app.exception_handler(NotFound)
+    async def _handle_not_found(request: Request, exc: NotFound):
+        """A cross-owner or genuinely nonexistent resource — 404, never
+        403 (AC14: a 403 would confirm existence). The exception's own
+        message (which may name the resource/owner internally) is
+        deliberately never forwarded to the client.
+
+        NO LOGGING HERE BY DESIGN: plan.md's Logging table names
+        `photo.access_denied` (warning, `user_id`+`photo_id` — "an attack
+        signal") for the cross-owner case specifically, fields only the
+        raise site has (this generic handler sees neither) — a later task
+        adds that log call at the route layer, not a field-less stub here.
+        """
+        return build_error_envelope(
+            "not_found",
+            "The requested resource was not found.",
+            request,
+        )
+
+    @app.exception_handler(RerunFailed)
+    async def _handle_rerun_failed(request: Request, exc: RerunFailed):
+        """The app-owned portion of a re-run (reading the stored blob)
+        failed before any Claude call was attempted — 502. Nothing was
+        persisted at this point (app/services/rerun.py's preserve-on-
+        failure ordering), so the prior result version is untouched and an
+        immediate retry is safe (AC19). The exception's own message (which
+        may carry a filesystem path) is deliberately never forwarded.
+
+        NO LOGGING HERE BY DESIGN: plan.md's Logging table names
+        `analysis.rerun` (error, on failure) with `user_id`/`photo_id`/
+        `duration_ms` — fields only the raise site has, added by a later
+        task rather than a field-less stub here.
+        """
+        return build_error_envelope(
+            "rerun_failed",
+            "Re-analysis could not be completed. Please try again.",
             request,
         )
 

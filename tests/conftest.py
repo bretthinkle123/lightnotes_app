@@ -13,11 +13,50 @@ the real ``rawpy.imread`` call, which LibRaw genuinely rejects.
 """
 
 import io
+import socket
 
 import pytest
 from PIL import Image
 
+from app import db
 from app.schemas import ChipSegment, RecipeResponse, Section, TextSegment, VibeContent, VibesBlock
+
+
+@pytest.fixture(autouse=True)
+def _lightnotes_db_in_memory(monkeypatch):
+    """Route every test at an isolated, freshly-bootstrapped in-memory
+    database by default.
+
+    `app.db` caches one connection per resolved `LIGHTNOTES_DB_PATH` (its
+    module docstring explains why — the single-writer-process model, and
+    keeping SQLite's `:memory:` usable across repeat calls). Without this
+    reset, budget/photo state written by one test (e.g. a Claude-call
+    budget reservation) would leak into every later test sharing the same
+    default path — and, absent an explicit override, a test would silently
+    create a real `var/lightnotes.db` file on disk (AC34: the suite runs
+    on SQLite in-memory, no real file, no network). A test that needs a
+    real on-disk file to prove durability across a simulated restart
+    overrides `LIGHTNOTES_DB_PATH` itself (see tests/integration/test_daily_cap.py).
+    """
+    monkeypatch.setenv("LIGHTNOTES_DB_PATH", ":memory:")
+    db.reset_for_tests()
+    yield
+    db.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _lightnotes_blob_dir_isolated(tmp_path, monkeypatch):
+    """Route every test's photo-blob writes into a per-test tmp directory by
+    default.
+
+    Mirrors `_lightnotes_db_in_memory` above, extended to the filesystem
+    half of persistence now that `app/services/blobs.py` (T4) makes a real
+    disk write a dependency of any test that reaches a successful
+    `/analyze`. Without this, the suite would silently create real files
+    under `<repo>/var/photos/` every time it runs — the same "no real file"
+    posture AC34 already requires of the database.
+    """
+    monkeypatch.setenv("LIGHTNOTES_BLOB_DIR", str(tmp_path / "photos"))
 
 
 def _encode(image: Image.Image, image_format: str) -> bytes:
@@ -100,3 +139,45 @@ def sample_recipe_response() -> RecipeResponse:
             film=_sample_vibe_content(),
         ),
     )
+
+
+class NetworkEgressBlockedError(RuntimeError):
+    """Raised in place of a real outbound socket connection during tests
+    (AC34: the suite must pass with the emulator down and egress blocked).
+    `TestClient`'s ASGI transport calls the app in-process — it never opens
+    a real socket — and `verify_id_token` validates emulator-mode claims
+    locally with no network call (plan.md's Test strategy), so a
+    correctly-isolated test should never trip this."""
+
+
+def _blocked_connect(self, address):
+    """Stand-in for `socket.socket.connect`/`connect_ex` for the duration
+    of every test — raises instead of ever reaching a real network."""
+    raise NetworkEgressBlockedError(
+        f"Test attempted a real network connection to {address!r}. AC34 requires the "
+        "suite to pass with egress blocked; route this through TestClient (in-process, "
+        "no socket) or a mock instead of a real connection."
+    )
+
+
+@pytest.fixture(autouse=True)
+def _block_network_egress(monkeypatch):
+    """Blocks every real outbound socket connection for the duration of
+    each test (AC34). Patches at the `socket.socket` class level so it
+    covers both `connect` and the non-raising `connect_ex` variant, and
+    both AF_INET/AF_INET6 (both go through the same class methods)."""
+    monkeypatch.setattr(socket.socket, "connect", _blocked_connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", _blocked_connect)
+    yield
+
+
+def test_no_network_egress_in_suite():
+    """AC34 — empirically proves the block above is live, not just
+    declared: a real connection attempt during the suite must raise
+    `NetworkEgressBlockedError`, never silently succeed (or hang) against
+    a real network. Targets the loopback emulator port specifically, since
+    that is the one live-looking address the codebase actually names
+    (`app/auth/firebase.py`, `firebase.json`) — proving even a "local"
+    address doesn't get a pass."""
+    with pytest.raises(NetworkEgressBlockedError):
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect(("127.0.0.1", 9099))

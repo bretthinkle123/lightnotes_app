@@ -95,6 +95,33 @@ def test_security_headers_present_on_success_response():
         assert response.headers.get(header_name) == header_value
 
 
+def test_csp_img_src_literally_allows_self_data_and_blob():
+    """The served Content-Security-Policy's `img-src` directive must
+    literally permit `'self'`, `data:`, AND `blob:`. `blob:` is
+    load-bearing: the frontend's `AuthorizedImage` renders every private
+    photo through `URL.createObjectURL()` (a `blob:` URL), which
+    `img-src 'self' data:` alone would block — every history thumbnail and
+    the detail image would silently fail the CSP.
+
+    Asserts the LITERAL sources parsed out of the served header on a real
+    response — deliberately NOT a comparison against the SECURITY_HEADERS
+    constant (the header-set test above already does that, so it would
+    self-ratify a wrong value). This pins the actual directive shape."""
+    response = client.get("/health")
+
+    csp = response.headers["Content-Security-Policy"]
+    img_src_directive = next(
+        directive.strip()
+        for directive in csp.split(";")
+        if directive.strip().startswith("img-src")
+    )
+    sources = img_src_directive.split()[1:]  # drop the "img-src" name itself
+
+    assert "'self'" in sources
+    assert "data:" in sources
+    assert "blob:" in sources
+
+
 def test_security_headers_present_on_error_response():
     """Security headers are also set on error responses (a 404 here) — the
     headers middleware wraps the error envelope, not just success paths."""

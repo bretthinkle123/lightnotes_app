@@ -1,15 +1,26 @@
-"""Integration tests for `POST /analyze` (T6) — the real analysis pipeline:
-validate -> resolve key -> decode -> compute metrics -> one Claude call ->
-`AnalysisResult`.
+"""Integration tests for `POST /analyze` — the real analysis pipeline:
+validate -> authenticate (Tier-2 throttle) -> resolve key -> decode ->
+compute metrics -> one Claude call -> persist -> `AnalysisResult`.
 
 The Anthropic SDK is mocked throughout by monkeypatching the sole call site
 (`app.services.recipe.anthropic_client.generate_recipe`) — no real network
 call, no real key needed (CI has neither). Everything upstream of that call
 (query/form validation, the byte-size cap, image decode, metric computation,
 prompt construction) runs for real, so these tests exercise the actual
-pipeline, not a reimplementation of it.
+pipeline, not a reimplementation of it. `require_auth` is authenticated by
+`tests/integration/conftest.py`'s autouse dependency-override seam (a fixed
+test uid), matching plan.md's documented test strategy.
 
-Covers AC1, AC2, AC5, AC6, AC9, AC11.
+AC numbers cited in this file's original docstring (from Feature 1, before
+Feature 2's "Scope reset" renumbered acceptance.md from AC1) are stale and
+have been removed rather than corrected against a number that no longer
+means the same thing — this file now exercises the AUTHENTICATED,
+PERSISTING pipeline (Feature 2's AC15/AC16/AC22/AC26/AC27 for the
+persistence half; the validation-contract behavior below is unchanged from
+Feature 1 and isn't independently re-numbered here). Persistence itself is
+covered by tests/integration/test_persist_on_analyze.py, not this file —
+these tests only need persistence to succeed quietly in the background so
+the pre-existing validation/decode/metrics assertions keep working.
 """
 
 import numpy as np
@@ -41,7 +52,7 @@ def _install_fake_generate_recipe(monkeypatch, recipe_response, capture: dict | 
     system/user prompt strings actually sent are recorded into it — used to
     prove the metrics in the prompt come from a real decode, not a mock."""
 
-    def _fake_generate_recipe(system_prompt: str, user_prompt: str):
+    def _fake_generate_recipe(system_prompt: str, user_prompt: str, timeout: float = None):
         if capture is not None:
             capture["system_prompt"] = system_prompt
             capture["user_prompt"] = user_prompt
@@ -147,6 +158,28 @@ def test_analyze_raw_returns_200_with_four_vibe_body(monkeypatch, sample_recipe_
     body = response.json()
     _assert_four_vibe_body(body)
     assert body["file"] == "DSC_0001.NEF"
+
+
+# ---------------------------------------------------------------------------
+# /analyze now requires auth (AC12) — a real-route regression, not just the
+# scratch-app proof in tests/integration/test_auth_boundary.py
+# ---------------------------------------------------------------------------
+
+
+def test_analyze_without_auth_header_returns_401(tiny_jpeg_bytes):
+    """The real `/analyze` route (not a stand-in) rejects an unauthenticated
+    caller with 401 — proving `require_auth` is actually wired into this
+    route, not just exercised in isolation. Temporarily clears the
+    module-wide test seam (tests/integration/conftest.py's autouse
+    dependency override) for this one request."""
+    from app.auth import require_auth
+    from app.main import app as main_app
+
+    main_app.dependency_overrides.pop(require_auth, None)
+
+    response = _post_analyze(tiny_jpeg_bytes, "photo.jpg", "image/jpeg")
+
+    assert response.status_code == 401
 
 
 # ---------------------------------------------------------------------------
@@ -324,23 +357,3 @@ def test_analyze_computes_real_metrics_from_a_real_image(
     # zero standard deviation, hence zero global_contrast.
     assert "mean_luma=0.502" in captured["user_prompt"]
     assert "global_contrast=0.000" in captured["user_prompt"]
-
-
-# ---------------------------------------------------------------------------
-# No persistence anywhere in the request (AC11)
-# ---------------------------------------------------------------------------
-
-
-def test_analyze_writes_no_file_to_disk(
-    monkeypatch, tmp_path, tiny_jpeg_bytes, sample_recipe_response
-):
-    """Best-effort persistence check (acceptance.md AC11): a successful
-    request creates no file anywhere under the process's working directory —
-    analysis is stateless, bytes are held in memory for the request only."""
-    _install_fake_generate_recipe(monkeypatch, sample_recipe_response)
-    monkeypatch.chdir(tmp_path)
-
-    response = _post_analyze(tiny_jpeg_bytes, "photo.jpg", "image/jpeg")
-
-    assert response.status_code == 200
-    assert list(tmp_path.iterdir()) == []
