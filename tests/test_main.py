@@ -40,19 +40,44 @@ def test_health_returns_200_without_api_key(monkeypatch):
 
 def test_readme_documents_run_path_and_byo_key():
     """AC33: README documents the whole clone-and-run path for a stranger —
-    the EXACT start command `.pipeline/smoke.env` uses (not a paraphrase
-    that could drift from what the smoke check actually runs), the one
-    extra step (`make auth`), bring-your-own Anthropic key, the daily cap
-    (and that a failed call still consumes it), "delete var/ to reset", and
-    that history is stored locally and unencrypted."""
+    the EXACT start command, the one extra step (`make auth`), bring-your-own
+    Anthropic key, the daily cap (and that a failed call still consumes it),
+    "delete var/ to reset", and that history is stored locally and
+    unencrypted.
+
+    The start-command check has two honest modes:
+
+    * On the pipeline host, `.pipeline/smoke.env` is the source of truth —
+      README's start command must match its SMOKE_START_CMD literal exactly,
+      so the docs can't silently drift from what the smoke check actually
+      runs.
+    * In CI (and any clean checkout) `.pipeline/smoke.env` is gitignored and
+      absent, so there is nothing to sync against. Rather than skip the
+      check, the test then asserts README documents the canonical run path
+      literally — the venv-explicit `.venv/bin/python -m uvicorn app.main:app`
+      invocation — so the documented run path is still verified.
+    """
     readme = (REPO_ROOT / "README.md").read_text()
-    smoke_env = (REPO_ROOT / ".pipeline" / "smoke.env").read_text()
 
-    start_cmd_match = re.search(r'SMOKE_START_CMD="([^"]+)"', smoke_env)
-    assert start_cmd_match, "smoke.env's SMOKE_START_CMD is the source of truth for the documented start command"
-    start_cmd = start_cmd_match.group(1)
+    smoke_env_path = REPO_ROOT / ".pipeline" / "smoke.env"
+    if smoke_env_path.exists():
+        smoke_env = smoke_env_path.read_text()
+        start_cmd_match = re.search(r'SMOKE_START_CMD="([^"]+)"', smoke_env)
+        assert start_cmd_match, "smoke.env's SMOKE_START_CMD is the source of truth for the documented start command"
+        start_cmd = start_cmd_match.group(1)
+        assert start_cmd in readme, (
+            f"README's start command must match smoke.env's SMOKE_START_CMD exactly: {start_cmd!r}"
+        )
+    else:
+        # CI / clean checkout: smoke.env is gitignored and absent, so there
+        # is no source-of-truth literal to sync against. Assert the canonical
+        # run path literally so this check never degrades to a silent no-op.
+        assert ".venv/bin/python" in readme, "README must document the venv-explicit interpreter"
+        assert "uvicorn app.main:app" in readme, "README must document the uvicorn app.main:app run command"
+        assert ".venv/bin/python -m uvicorn app.main:app" in readme, (
+            "README must document the canonical venv-explicit run command"
+        )
 
-    assert start_cmd in readme
     assert "make auth" in readme
     assert "bring your own" in readme.lower()
     assert "daily cap" in readme.lower()

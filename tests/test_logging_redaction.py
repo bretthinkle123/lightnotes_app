@@ -22,6 +22,22 @@ from app.schemas import ChipSegment, RecipeResponse, Section, TextSegment, VibeC
 from app.services import blobs, photos
 
 
+def _fake_key_shape() -> str:
+    """Build a key-SHAPED fake at runtime rather than as a source literal.
+
+    tests/test_key_secrecy.py::test_no_secret_material_committed scans every
+    git-tracked file for the ``sk-ant-[A-Za-z0-9_-]{20,}`` shape; a matching
+    literal committed here would trip that scan (it did — this file was
+    untracked locally, so the scan only saw it once CI committed the file).
+    Concatenating the prefix and suffix at runtime means no committed source
+    literal matches the scan, while the value the redaction processor sees is
+    still a real key shape (``sk-ant-`` + 20+ chars) so the behaviour under
+    test is unchanged. Mirrors tests/test_anthropic_client.py, which likewise
+    never commits a scan-matching literal.
+    """
+    return "sk-ant-" + "api03-" + "x" * 30
+
+
 def _capture_last_log(log_call):
     """Run log_call with the real structlog processor chain, but swap the
     final JSONRenderer for a capture step so the test can assert on the
@@ -81,9 +97,7 @@ def test_key_redacted_as_field():
     logger = get_logger()
 
     captured = _capture_last_log(
-        lambda: logger.error(
-            "call failed", anthropic_api_key="sk-ant-abcdefghijklmnopqrstuvwxyz"
-        )
+        lambda: logger.error("call failed", anthropic_api_key=_fake_key_shape())
     )
 
     assert captured["anthropic_api_key"] == "[REDACTED]"
@@ -95,7 +109,7 @@ def test_key_redacted_when_interpolated_into_message():
     sensitive field name to match — is still scrubbed by the value-shape
     pass."""
     logger = get_logger()
-    key = "sk-ant-abcdefghijklmnopqrstuvwxyz0123"
+    key = _fake_key_shape()
 
     captured = _capture_last_log(lambda: logger.error(f"call failed with key {key}"))
 
@@ -109,7 +123,7 @@ def test_key_shaped_value_redacted_in_any_field_not_just_the_message():
     an ordinary field whose value happens to carry the key shape is
     scrubbed too."""
     logger = get_logger()
-    key = "sk-ant-abcdefghijklmnopqrstuvwxyz0123"
+    key = _fake_key_shape()
 
     captured = _capture_last_log(lambda: logger.error("call failed", detail=f"cause: {key}"))
 
