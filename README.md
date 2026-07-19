@@ -41,18 +41,35 @@ export ANTHROPIC_API_KEY=sk-ant-...
 
 ## Run locally
 
+The whole clone-and-run path is **one extra step** beyond the app itself — starting the
+local Firebase Auth emulator so sign-in and every protected route work:
+
 ```bash
+# Terminal 1 — the local auth emulator (accounts, entirely offline, zero cost)
+make auth
+
+# Terminal 2 — the app
 .venv/bin/python -m uvicorn app.main:app --port 8000
 ```
 
+(`make auth` pins an exact `firebase-tools` version — see `Makefile` — so this stays
+reproducible for a stranger cloning the repo months from now, not whatever `npx` happens
+to resolve on the day they run it.)
+
 The app is served at `http://localhost:8000/` (the static UI) with the API at
-`POST /analyze` and `GET /health`. `/health` is the smoke-check target and always
-returns `200 {"status":"ok"}`, even with `ANTHROPIC_API_KEY` unset — only `/analyze`
-needs the key (it fails closed with a `503` envelope if the key is missing).
+`POST /analyze`, `GET/POST/DELETE /api/photos*`, `DELETE /api/account`, and `GET /health`.
+`/health` is the smoke-check target and always returns `200 {"status":"ok"}` with
+**nothing configured** — no `ANTHROPIC_API_KEY`, no emulator running, no `var/` directory
+— only `/analyze` and the `/api/*` routes have real dependencies (a signed-in user via the
+emulator, and `/analyze`/re-run additionally need the Claude key).
 
 Three synthetic sample photos are bundled at `app/static/samples/` (see
 `app/static/README.md`) so the "Try a sample photo" flow works out of the box
 without a real photo on hand.
+
+**Resetting your local data:** delete the `var/` directory (`rm -rf var/`) to wipe every
+stored photo, result, and the daily-call counter — the app recreates it on next use. There
+is no other reset mechanism (no migration tool; see *Scope & design decisions* below).
 
 ## Test
 
@@ -70,6 +87,40 @@ CI on merge — the post-merge workflows in `.github/workflows/` own the deploy 
 build step for the frontend (it is static files served by the same FastAPI app) and
 no infrastructure to provision for this feature (no `infra/`, no container image —
 see `system_architecture.md` for what is and isn't in scope).
+
+## Scope & design decisions (Feature 2 — accounts + photo history)
+
+Feature 2 adds user accounts and per-user photo history **as a local simulation**. This is
+a personal showcase project — it is **not shipped**, has no real users, and runs entirely
+on localhost. Decisions recorded here so future revisits are cheap.
+
+- **No cloud infrastructure, by design.** No AWS, no managed database, no object store, no
+  IaC — **nothing here costs money to run.** The only paid dependency is the Anthropic
+  Claude API call that produces the editing letter.
+- **Datastore:** a simple local SQLite database (`var/lightnotes.db`) — disposable,
+  gitignored, reset by deleting the file. In-memory mode is used for tests. **History is
+  stored locally and unencrypted** — this is a personal, single-user local tool, not a
+  service holding anyone else's data; no field-level encryption or at-rest KMS scheme is
+  applied to photos or results.
+- **Photo storage:** local filesystem (gitignored working directory, `var/photos/`), also
+  unencrypted, reset the same way (delete `var/`).
+- **Auth:** Firebase Auth **emulator**, run locally as part of the simulation — free,
+  offline, no billed Firebase project. Accounts and per-user isolation are simulated, not
+  operated as a real identity service.
+- **Claude API key:** never committed, logged, or exposed to the browser — read only from
+  the environment via `app/config/secrets.py`. **Clone this repo? Bring your own key.**
+- **Cost controls:** Claude calls are rate limited per IP and per user, plus a hard
+  configurable **daily cap** that fails closed — so the bill cannot run away. **A failed
+  Claude call still consumes its share of the daily cap** (the reservation happens before
+  the call is made, at the one SDK chokepoint, so a string of failures can't be used to
+  bypass the limit by retrying past it).
+- **Upload cap:** 50 MB, unchanged from Feature 1 — real RAW files routinely exceed 10 MB
+  (a 45 MP NEF is ~50 MB), and the per-user photo cap already bounds local disk use (plan
+  decision O3, 2026-07-16).
+- **Not implemented, deliberately:** GDPR/CCPA compliance machinery, consent gating, audit
+  retention policies, and scheduled data purges. Those exist to serve real data subjects;
+  this simulation has none. _Future:_ they'd become real requirements only if this were
+  ever shipped.
 
 ## Contributing
 

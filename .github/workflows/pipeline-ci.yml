@@ -107,11 +107,13 @@ jobs:
         # coverage: surface in the job summary, do NOT gate (mirrors the local posture;
         # see test-conventions). The testing stage validates real coverage meets this
         # floor on the merge commit.
-        run: pytest --cov=app --cov-fail-under=80
+        run: pytest --cov=app --cov-fail-under=80 -m "not perf"
         # TIMING ASSERTS STAY OUT (M4P-10, predicted by M4P-1 and confirmed at 5,612 ms on
-        # the 2-vCPU runner): tests that hard-assert wall-clock budgets must carry the
-        # project's perf marker and be EXCLUDED here (e.g. `-m "not perf"` in pytest --cov=app).
-        # Timing is owned by local runs + the load-campaign workflow against staging.
+        # the 2-vCPU runner): tests that hard-assert wall-clock budgets carry the
+        # project's `perf` marker (registered in pyproject.toml) and are EXCLUDED here via
+        # `-m "not perf"`. AC21's `test_app_owned_rerun_p95_under_5s` is the one such test
+        # in this feature. Timing is owned by local runs + the load-campaign workflow
+        # against staging.
 
   # mutation — U-22: run mutation testing HERE, on the Linux runner, not on the author's
   # host. mutmut needs a POSIX environment (WSL on Windows), so the local pipeline honestly

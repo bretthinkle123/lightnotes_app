@@ -21,10 +21,10 @@
 - Cloud environment: none — direct process, no cloud infra in Feature 1 (see plan.md Infrastructure).
 - Language/runtime: Python 3.12 backend / static JavaScript frontend (no Node build — vendored React UMD, see plan.md Frontend).
 - Framework(s): FastAPI (backend); React 18.3.1 via vendored production UMD, authored in `React.createElement` (no JSX/build step) (frontend).
-- Data stores: none — analysis is stateless, nothing persisted (see plan.md Data / migrations).
-- Migration tool: none — no data store, no schema.
-- Cloud / IaC: none — app only.
-- Auth provider: none — endpoints are unauthenticated by design (personal-use app; see plan.md Auth).
+- Data stores: SQLite (stdlib `sqlite3`) — local file `var/lightnotes.db`, gitignored; `:memory:` in tests (Feature 2, see plan.md Data / migrations).
+- Migration tool: none — idempotent `app/db/schema.sql` + `PRAGMA user_version` bootstrap on first use; no data store change reversibility is needed for a disposable, gitignored, single-user local file (see plan.md Stack notes).
+- Cloud / IaC: none — app only (unchanged by Feature 2; provisions nothing).
+- Auth provider: Firebase Auth via the local emulator (`auth-patterns` facade, `firebase-admin`); no billed project (`demo-lightnotes`) — see plan.md Auth.
 - Observability: structlog → stdout only in Feature 1; CloudWatch/X-Ray/Sentry deferred to a later deploy PR.
 - Packaging / runtime: direct process (`uvicorn app.main:app`) — no container; justified in plan.md Stack notes (single native dep `rawpy` ships manylinux wheels).
 

@@ -1,0 +1,105 @@
+{
+  "generated_at": "2026-07-19T04:54:56Z",
+  "assurance": "standard",
+  "stages": {
+    "debugging": {
+      "invocations": 3,
+      "attempts_max": 3,
+      "caps": 0,
+      "models": [
+        "opus"
+      ],
+      "last_status": "pass"
+    },
+    "deployment": {
+      "invocations": 5,
+      "attempts_max": 5,
+      "caps": 0,
+      "models": [
+        "sonnet"
+      ],
+      "last_status": "pass"
+    },
+    "design-spec": {
+      "invocations": 1,
+      "attempts_max": 1,
+      "caps": 0,
+      "models": [
+        "opus"
+      ],
+      "last_status": "pass"
+    },
+    "documentation": {
+      "invocations": 2,
+      "attempts_max": 2,
+      "caps": 1,
+      "models": [
+        "sonnet"
+      ],
+      "last_status": "pass"
+    },
+    "implementation": {
+      "invocations": 35,
+      "attempts_max": 21,
+      "caps": 11,
+      "models": [
+        "sonnet"
+      ],
+      "last_status": "pass"
+    },
+    "plan-audit": {
+      "invocations": 5,
+      "attempts_max": 4,
+      "caps": 0,
+      "models": [
+        "sonnet"
+      ],
+      "last_status": "pass"
+    },
+    "planning": {
+      "invocations": 7,
+      "attempts_max": 5,
+      "caps": 0,
+      "models": [
+        "opus"
+      ],
+      "last_status": "pass"
+    },
+    "security": {
+      "invocations": 7,
+      "attempts_max": 4,
+      "caps": 1,
+      "models": [
+        "opus"
+      ],
+      "last_status": "clean"
+    },
+    "testing": {
+      "invocations": 7,
+      "attempts_max": 5,
+      "caps": 1,
+      "models": [
+        "sonnet"
+      ],
+      "last_status": "pass"
+    }
+  },
+  "totals": {
+    "log_lines": 72,
+    "capped_lines": 14,
+    "loop_cap_events": 0,
+    "suspected_underlog": 0
+  },
+  "models_used": [
+    "opus",
+    "sonnet"
+  ],
+  "first_pass_clean": false,
+  "post_deploy_remediation": {
+    "lines": 36,
+    "caps": 11,
+    "branches": [
+      "feature-2-accounts-photo-history"
+    ]
+  }
+}

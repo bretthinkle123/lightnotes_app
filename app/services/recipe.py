@@ -48,7 +48,11 @@ and an "opener" (the letter's first line, warm and specific to the measurements)
 
 
 def generate_analysis(
-    metrics: ImageMetrics, focal: str, light: str, filename: str
+    metrics: ImageMetrics,
+    focal: str,
+    light: str,
+    filename: str,
+    timeout: float = anthropic_client.DEFAULT_REQUEST_TIMEOUT_SECONDS,
 ) -> AnalysisResult:
     """Run the one-call recipe pipeline: build the prompt, call Claude once,
     assemble the final AnalysisResult with the server-controlled file/date.
@@ -60,12 +64,18 @@ def generate_analysis(
         light: The allowlisted lighting-direction hint (`AnalyzeForm.light`).
         filename: The already-sanitized upload filename, used only to
             populate the response header — never placed in the prompt.
+        timeout: Per-call outbound timeout in seconds, threaded straight
+            through to `anthropic_client.generate_recipe`. `/analyze` uses
+            the default (60s); the re-run path
+            (`app/services/rerun.py`) passes a tighter 30s bound (AC20) —
+            this parameter is what lets both share the same orchestration
+            function rather than duplicating prompt-building logic.
 
     Returns:
         The assembled AnalysisResult (Claude's recipe + file/date).
     """
     user_prompt = _build_user_prompt(metrics, focal, light)
-    recipe = anthropic_client.generate_recipe(SYSTEM_PROMPT, user_prompt)
+    recipe = anthropic_client.generate_recipe(SYSTEM_PROMPT, user_prompt, timeout=timeout)
     return AnalysisResult(
         file=filename,
         date=_today_display(),

@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.errors import register_error_handlers
-from app.middleware import _InProcessRateLimiter, register_middleware
+from app.middleware import ANALYZE_RATE_LIMIT, _InProcessRateLimiter, analyze_rate_limiter, register_middleware
 import app.middleware as middleware
 
 
@@ -159,3 +159,59 @@ def test_rate_limiter_still_enforces_limit_for_active_key(monkeypatch):
     allowed, retry_after = limiter.check("9.9.9.9")
     assert allowed is False
     assert retry_after >= 1
+
+
+# ---------------------------------------------------------------------------
+# AC6 — the Tier-1 throttle covers the PARAMETERIZED re-run path via a
+# regex match, not exact-set membership (the bug class the operator is
+# explicitly guarding against — plan.md "Spend control", Layer 1), and
+# /health stays exempt.
+# ---------------------------------------------------------------------------
+
+
+def test_rerun_path_is_throttled():
+    """The Tier-1 IP throttle also covers `/api/photos/{id}/rerun` — a
+    parameterized path an exact-match frozenset would silently never
+    match. The route doesn't exist yet (a later task adds it); a scratch
+    app registers a stand-in at the same path shape to prove the
+    middleware's own matching, independent of the real route."""
+    analyze_rate_limiter.reset()
+    app = FastAPI()
+    register_middleware(app)
+    register_error_handlers(app)
+
+    @app.post("/api/photos/{photo_id}/rerun")
+    async def rerun(photo_id: str):
+        return {"ok": True}
+
+    client = TestClient(app)
+    for _ in range(ANALYZE_RATE_LIMIT):
+        response = client.post("/api/photos/some-id/rerun")
+        assert response.status_code != 429
+
+    response = client.post("/api/photos/some-id/rerun")
+
+    assert response.status_code == 429
+    assert response.json()["error"]["code"] == "rate_limited"
+    analyze_rate_limiter.reset()
+
+
+def test_health_never_throttled():
+    """/health (the smoke/liveness probe) is never subject to the Tier-1
+    throttle, matching api-edge-conventions' requirement that probe paths
+    stay exempt — even after well more than the throttle limit's worth of
+    requests."""
+    analyze_rate_limiter.reset()
+    app = FastAPI()
+    register_middleware(app)
+    register_error_handlers(app)
+
+    @app.get("/health")
+    async def health():
+        return {"status": "ok"}
+
+    client = TestClient(app)
+    for _ in range(ANALYZE_RATE_LIMIT + 5):
+        response = client.get("/health")
+        assert response.status_code == 200
+    analyze_rate_limiter.reset()

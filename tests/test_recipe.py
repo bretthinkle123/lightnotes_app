@@ -76,7 +76,7 @@ def test_prompt_contains_metric_numbers(monkeypatch, sample_metrics, sample_reci
     """The user prompt reflects the actual computed metric values."""
     captured_prompts = {}
 
-    def _capture(system_prompt, user_prompt):
+    def _capture(system_prompt, user_prompt, timeout=None):
         captured_prompts["system"] = system_prompt
         captured_prompts["user"] = user_prompt
         return sample_recipe_response
@@ -98,7 +98,7 @@ def test_prompt_never_contains_the_filename(monkeypatch, sample_metrics, sample_
     prompt sent to Claude."""
     captured_prompts = {}
 
-    def _capture(system_prompt, user_prompt):
+    def _capture(system_prompt, user_prompt, timeout=None):
         captured_prompts["system"] = system_prompt
         captured_prompts["user"] = user_prompt
         return sample_recipe_response

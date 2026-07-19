@@ -3,22 +3,51 @@
 ## Overview
 
 LightNotes is a single FastAPI process that serves both the API and the static
-frontend. There is no database, no auth boundary, and no cloud infrastructure in
-this feature — the only external integration is one outbound call per analysis to
-the Anthropic Claude API. Analysis is stateless: uploaded image bytes live in memory
-for the duration of one request and are discarded afterward; nothing is persisted.
+frontend. There is still no cloud infrastructure — the only external network
+integrations are one outbound call per analysis to the Anthropic Claude API and
+calls to a **local** Firebase Auth emulator. As of Feature 2 (accounts + private
+photo history) the app is no longer stateless: every protected route requires a
+verified Firebase identity, and a successful `/analyze` (or re-run) persists a
+blob on the local filesystem plus `photos`/`results` rows in a local SQLite
+database, both scoped to the caller's own uid. `GET /health` remains
+dependency-free (no auth, no DB, no Claude) so the smoke check still boots green
+with nothing configured.
 
 ## Components
 
 - **Static SPA** (`app/static/`) — served by the same FastAPI app at `/` and
   `/static/*`. Build-free `React.createElement` UI (vendored React/ReactDOM UMD, no
-  JSX/build step). Drives the `idle → analyzing → done` flow and posts uploads (or a
-  bundled sample photo) to `/analyze`.
+  JSX/build step). Drives the `idle → analyzing → done` analyze machine plus a
+  top-level `view` machine (`loading|signin|home|history|detail|account`) added in
+  Feature 2. Vendored Firebase Auth JS (compat build) signs the user in against the
+  local emulator; `authorizedFetch()` attaches `Authorization: Bearer <idToken>` to
+  every backend call.
 - **`GET /health`** (`app/routes/health.py`) — liveness probe, no dependency on the
-  secrets facade or Claude; always `200`.
-- **`POST /analyze`** (`app/routes/analyze.py`) — the core endpoint. Validates the
-  request, resolves the Anthropic API key up front (fail-closed if unset), decodes
-  the image, computes metrics, and calls the recipe service.
+  secrets facade, auth, the DB, or Claude; always `200`.
+- **`POST /analyze`** (`app/routes/analyze.py`) — `Depends(require_auth)` +
+  `Depends(require_user_quota)`. Validates the request, resolves the Anthropic API
+  key up front (fail-closed if unset), enforces the per-user photo cap, decodes the
+  image, computes metrics, calls the recipe service, then persists the blob and DB
+  rows under the caller's uid.
+- **`GET/POST/DELETE /api/photos*`** (`app/routes/photos.py`) — `list_photos`
+  (keyset-paginated history), `get_photo_detail`, `get_photo_image`, `rerun_photo`
+  (`Depends(require_auth)` + `Depends(require_user_quota)`, synchronous re-analysis
+  with a 30s Claude timeout and transactional 2-version eviction), `delete_photo`
+  (`Depends(require_user_quota)`). All owner-scoped through `app/services/photos.py`;
+  a cross-owner or nonexistent id returns 404, never 403.
+- **`DELETE /api/account`** (`app/routes/account.py`) — the delete-account cascade:
+  the `users` row (FK-cascades to `photos`/`results`), the caller's blob directory,
+  then the emulator user record.
+- **Auth facade** (`app/auth/`) — `require_auth` (`app/auth/guards.py`), the FastAPI
+  dependency every protected route mounts; `verify_id_token`/`delete_user`
+  (`app/auth/firebase.py`), the only `firebase_admin` importer. Runs against the
+  local Firebase Auth emulator only (`firebase.json`, `127.0.0.1:9099`) — no billed
+  project.
+- **DB layer** (`app/db/`) — `get_connection()`/`transaction()`/`bootstrap_schema()`
+  (`app/db/__init__.py`), the only place this app opens a SQLite connection or
+  applies `app/db/schema.sql` (`users`, `photos`, `results`, `claude_call_budget`,
+  `PRAGMA foreign_keys = ON` reissued on every connection). Local file
+  `var/lightnotes.db`, gitignored; `:memory:` in tests.
 - **Decode** (`app/services/decode.py`) — the only module that hands untrusted
   upload bytes to a native decoder (Pillow for JPEG/PNG, rawpy/LibRaw for RAW).
   Enforces the byte-size and pixel-count caps **before** the expensive decode step,
@@ -34,20 +63,41 @@ for the duration of one request and are discarded afterward; nothing is persiste
 - **Anthropic client** (`app/services/anthropic_client.py`) — the sole module that
   imports the `anthropic` SDK. One structured-output call
   (`client.messages.parse()`, model `claude-opus-4-8`) returns all four vibes in one
-  response, so they stay coherent re-voicings of the same analysis.
+  response, so they stay coherent re-voicings of the same analysis; reserves against
+  `app/services/budget.py`'s daily call cap inside the same call.
+- **Budget** (`app/services/budget.py`) — the Claude daily-call cap (bill
+  protection), held in `claude_call_budget`; fail-closed on a store error, still
+  consumes budget on a failed Claude call.
+- **Blobs** (`app/services/blobs.py`) — the only module that builds or writes a
+  filesystem path for a stored photo (`blob_path()`, `write_blob()`,
+  `delete_blob()`, `delete_owner_directory()`); every path component is
+  server-controlled (verified `owner_uid`, a server-generated UUID4 `photo_id`, an
+  allowlisted extension).
+- **Photos persistence** (`app/services/photos.py`) — the ONLY module that emits
+  SQL against `photos`/`results`; every DB-touching function takes `owner_uid` as a
+  mandatory first parameter (no unscoped accessor exists). Backs the photo cap,
+  `persist_analysis`, the keyset history reads, `add_result_version_evicting_oldest`
+  (re-run's 2-version eviction), and the deletion cascade.
+- **Rerun orchestration** (`app/services/rerun.py`) — re-reads the stored blob,
+  decodes, computes metrics, calls the same `recipe.generate_analysis` orchestration
+  `/analyze` uses (so the daily cap covers re-run with no second reservation call
+  site), then persists via `photos.add_result_version_evicting_oldest`.
 - **Cross-cutting facades** (`app/config/secrets.py`, `app/logging/__init__.py`,
   `app/errors.py`, `app/middleware.py`) — the single reader of
   `ANTHROPIC_API_KEY`, the single structlog configuration point (with central
   redaction), the single error-envelope shape, and the edge middleware stack
-  (request id/trace, security headers, CORS, and the IP-keyed rate limit on
-  `/analyze`), respectively.
+  (request id/trace, security headers, CORS, the IP-keyed Tier-1 rate limit on
+  `/analyze` + the parameterized rerun path, and `require_user_quota` — the Tier-2
+  per-uid throttle, declared `Depends(require_auth)`-after), respectively.
 
 ## Request / data flow
 
 The frontend renders both the letter card and the clipboard text from the same
 `AnalysisResult` object returned by `/analyze` (`renderLetter`/`recipeText` in
 `app/static/app.js` both read `result.vibes[vibe].sections`), so switching vibe tabs
-never re-fetches or recomputes anything.
+never re-fetches or recomputes anything. As of Feature 2, `/analyze` (and re-run)
+sit behind auth + the Tier-2 per-uid throttle, and a successful call persists a blob
+plus DB rows scoped to the caller's uid before responding.
 
 ```mermaid
 flowchart TD
@@ -57,27 +107,40 @@ flowchart TD
   end
   subgraph server_boundary[FastAPI app — server trust boundary]
     health(GET /health)
+    auth{{require_auth — app/auth/guards.py}}
+    quota{{require_user_quota — Tier-2, app/middleware.py}}
     analyze(POST /analyze)
     decode(Decode + caps — app/services/decode.py)
     metrics(Metrics — local, computed once — app/services/metrics.py)
     recipe(Recipe service — app/services/recipe.py)
+    budget[(Daily call budget — app/services/budget.py)]
     secrets[(Secrets facade — app/config/secrets.py)]
+    blobs[(Blob storage — app/services/blobs.py — var/photos/)]
+    photosdb[(photos/results — app/services/photos.py — var/lightnotes.db)]
     logs[(structlog stdout, redacted — app/logging)]
   end
+  emulator[[Firebase Auth emulator — 127.0.0.1:9099]]
   anthropic[Anthropic API — claude-opus-4-8]
 
   user -- HTTP GET / --> ui
-  ui -- "GET /health (no key needed)" --> health
-  ui -- "multipart: file + focal + light" --> analyze
+  ui -- "GET /health (no key/auth needed)" --> health
+  ui -- "sign in (idToken)" --> emulator
+  ui -- "multipart: file + focal + light, Authorization: Bearer idToken" --> analyze
+  analyze -- verify token --> auth
+  auth -- "aud/iss/exp checked (emulator: signature NOT verified — 9.2.1, waived)" --> emulator
+  analyze -- "principal (uid)" --> quota
   analyze -- bytes --> decode
   decode -- "RGB array (downscaled, capped)" --> metrics
   metrics -- "numbers only" --> recipe
   secrets -- "ANTHROPIC_API_KEY" --> recipe
+  recipe -- "reserve one call" --> budget
   recipe -- "metrics + allowlisted shot context (TLS)" --> anthropic
   anthropic -- "structured 4-vibe recipe (one call)" --> recipe
   recipe -- AnalysisResult --> analyze
+  analyze -- "write blob (owner_uid, photo_id)" --> blobs
+  analyze -- "commit photos + results row (owner_uid)" --> photosdb
   analyze -- "JSON recipe, or a safe error envelope" --> ui
-  analyze -. "requestId, metrics summary — never bytes/key" .-> logs
+  analyze -. "requestId, uid, metrics summary — never bytes/key/token" .-> logs
 ```
 
 **Privacy property (stated in the plan, verified by security):** only the four
@@ -86,15 +149,73 @@ boundary to Claude — the image bytes and the raw filename never do. The filena
 used solely for the header echo in the response, sanitized to an anchored charset
 before it ever reaches the client or a log line.
 
+### Photo history, re-run, and delete (Feature 2)
+
+Every `/api/photos*` and `/api/account` route is owner-scoped: `require_auth`
+resolves the caller's uid, then every downstream call into `app/services/photos.py`
+takes that uid as its first argument, so a cross-owner or nonexistent id returns 404
+(never 403) without a second SQL round trip to check ownership separately.
+
+```mermaid
+sequenceDiagram
+  participant UI as Static SPA
+  participant Photos as app/routes/photos.py
+  participant Guard as require_auth / require_user_quota
+  participant Svc as app/services/photos.py
+  participant Blobs as app/services/blobs.py
+  participant DB as SQLite (var/lightnotes.db)
+  participant Rerun as app/services/rerun.py
+  participant Claude as Anthropic API
+
+  UI->>Photos: GET /api/photos?cursor=... (Bearer idToken)
+  Photos->>Guard: require_auth
+  Guard-->>Photos: Claims(uid)
+  Photos->>Svc: list_photos_for_owner(uid, cursor)
+  Svc->>DB: SELECT ... WHERE owner_uid = ? (keyset)
+  DB-->>Svc: page + next cursor
+  Svc-->>Photos: PhotoListResponse
+  Photos-->>UI: 200 JSON
+
+  UI->>Photos: POST /api/photos/{id}/rerun (Bearer idToken)
+  Photos->>Guard: require_auth then require_user_quota
+  Guard-->>Photos: Claims(uid)
+  Photos->>Svc: get_photo_for_owner(uid, id)  (404 if not owner/missing)
+  Svc-->>Photos: photo row
+  Photos->>Rerun: rerun_analysis(photo, timeout=30s)
+  Rerun->>Blobs: read stored blob
+  Rerun->>Claude: generate_analysis (reserves against budget.py)
+  Claude-->>Rerun: AnalysisResult
+  Rerun->>Svc: add_result_version_evicting_oldest(uid, id, result)
+  Svc->>DB: INSERT result + evict 3rd version (one transaction)
+  Photos-->>UI: 200 AnalysisResult
+
+  UI->>Photos: DELETE /api/photos/{id} (Bearer idToken)
+  Photos->>Guard: require_auth then require_user_quota
+  Photos->>Svc: delete_photo_for_owner(uid, id)
+  Svc->>DB: DELETE photos row (results cascade via FK)
+  Photos->>Blobs: delete_blob(path captured before the DB delete)
+  Photos-->>UI: 204
+```
+
 ## External integrations
 
 - **Anthropic Claude** (`claude-opus-4-8`, via `app/services/anthropic_client.py`) —
-  one structured-output call per `/analyze` request, bounded by an explicit ~60 s
-  timeout. This is the only outbound network call the app makes.
+  one structured-output call per `/analyze` or rerun request, bounded by an explicit
+  timeout (~60s for `/analyze`, 30s for rerun).
+- **Firebase Auth emulator** (`127.0.0.1:9099`, `firebase.json`, project
+  `demo-lightnotes`) — the only auth integration; loopback-only, no billed Firebase
+  project, no real Google network call. `app/auth/firebase.py` is the sole
+  `firebase_admin` importer; the frontend's vendored Firebase compat JS is pointed at
+  the same emulator via `auth.useEmulator(...)`.
+
+These are the only two outbound network integrations the app makes.
 
 ## Not in scope for this feature
 
-No database, no auth provider, no cloud infrastructure (no `infra/`, no container
-image, no IaC), no persistence of any kind. See `.pipeline/plan.md`'s Threat Model
-for the full STRIDE analysis of this request flow and `docs/decisions/` for the
-retained design record.
+No cloud infrastructure (no `infra/`, no container image, no IaC), no managed
+database or object store, no field-level encryption or at-rest KMS scheme for the
+local SQLite file or the local blob directory (`var/`, gitignored, single-user
+local tool). See `.pipeline/plan.md`'s Threat Model for the full STRIDE analysis
+(including the human-waived ASVS 9.2.1 — emulator tokens are not signature-verified,
+mitigated by loopback binding, see `.pipeline/security-report.md`) and
+`docs/decisions/` for the retained design record.

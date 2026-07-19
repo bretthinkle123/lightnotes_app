@@ -45,6 +45,42 @@
  *     change via componentDidUpdate); the already-scheduled iris timers are
  *     not retroactively cancelled if the OS preference changes mid-session
  *     — a disclosed, low-impact scope trade-off for a personal-use app.
+ *
+ * T10 (this segment — the auth shell, plan.md "Frontend" + Feature 2's
+ * account layer, AC36): a new top-level `view` state machine
+ * ('loading'|'signin'|'home'|'history'|'detail'|'account') alongside the
+ * unchanged `stage` machine above — accounts are a screen you're IN, not a
+ * stage of analysis. Firebase Auth (vendored compat SDK,
+ * `firebase-app-compat.js` + `firebase-auth-compat.js`) runs entirely
+ * against a LOCAL EMULATOR (`auth.useEmulator`, plan.md "Auth"); Google is
+ * the only sign-in provider (against the emulator every provider renders an
+ * identical fake chooser, design-spec.md's Sign-in-provider note). SCREEN-A
+ * (Sign in) has no design source — freely designed from the established
+ * visual language (flagged for human review, plan.md O4). The nav's
+ * previously-decorative "Sign in" pill is now a real, functional control
+ * (Sign in ↔ Sign out); every request to this app's own backend goes
+ * through one `authorizedFetch()` facade that attaches
+ * `Authorization: Bearer <idToken>`; and the `app.js` "No account, no
+ * upload" copy — now false — is replaced (O5). 'history'/'detail'/'account'
+ * are reserved `view` values with no reachable screen yet (T11).
+ *
+ * T11 (this segment — history/detail/account, AC36, plan.md "Frontend"):
+ * SCREEN-B (photo history, `GET /api/photos` keyset-paginated, "Load more",
+ * the exact empty-state copy), SCREEN-C (photo detail — the stored image
+ * via the new `AuthorizedImage` component, a latest/prior version switcher
+ * reusing CMP-12's tab visuals, the SAME `renderLetter`/CMP-13 letter card
+ * SCREEN-3 uses, "Re-run analysis" with AC19's preserve-on-failure made
+ * visible — the prior letter/image never leave the screen — and
+ * "Delete this photo", which plan.md's Frontend section places on SCREEN-C
+ * rather than SCREEN-D), and SCREEN-D (account — the daily-cap/local-
+ * storage note, delete-my-account gated on the exact typed confirmation
+ * string the backend schema requires). Nav gains functional History/Account
+ * links once authenticated (replacing the decorative "How it
+ * works"/"Examples" pair, which stay decorative pre-auth); the wordmark
+ * becomes a click-to-home affordance since the design gives no other way
+ * back to the analyze flow from these screens. Every new fetch goes through
+ * the SAME `authorizedFetch()` facade T10 introduced — no second call site
+ * attaches its own header.
  */
 (function () {
   'use strict';
@@ -214,6 +250,65 @@
   var FOOTER_STYLE = st('margin-top:auto;padding:26px 40px 30px;text-align:center;font-family:ui-monospace,Menlo,monospace;font-size:11px;letter-spacing:1.5px;color:#a09c94');
   var BG_FIXED_LAYER_STYLE = st('position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:0');
   var CONTENT_COLUMN_STYLE = st('position:relative;z-index:1;min-height:100vh;display:flex;flex-direction:column');
+
+  // T10 — SCREEN-A (Sign in) has NO design source (design-spec.md explicitly
+  // records "no empty/returning-user, auth, or Sign in screen"; the nav pill
+  // was decorative). Designed freely from the established visual language —
+  // warm paper, ink pill, the letter-card surface/shadow, Instrument Serif
+  // headline — reusing tokens rather than inventing new ones. Flagged for
+  // human review at plan.md's O4, per the "Frontend design source" rule.
+  var SIGNIN_WRAP_STYLE = st('max-width:460px;margin:0 auto;padding:120px 40px 100px;text-align:center');
+  var SIGNIN_HEADLINE_STYLE = st("margin:18px 0 0;font-family:'Instrument Serif',serif;font-weight:400;font-size:44px;line-height:1.08");
+  var SIGNIN_CARD_STYLE = st('margin-top:34px;background:#fffefc;border:1px solid rgba(31,30,28,.09);border-radius:26px;box-shadow:0 40px 90px -45px rgba(31,30,28,.25);padding:46px 42px;display:flex;flex-direction:column;align-items:center;gap:16px');
+  var SIGNIN_ERROR_WRAP_STYLE = st('display:flex;flex-direction:column;align-items:center;gap:13px');
+  var SIGNIN_NOTE_STYLE = st('margin:0;font-size:13px;line-height:1.6;color:#8a867f');
+  var GOOGLE_BUTTON_STYLE = hoverMerge(
+    st('border:none;cursor:pointer;background:#1f1e1c;color:#f7f6f4;border-radius:999px;padding:13px 26px;font-size:14.5px;font-weight:500;display:flex;align-items:center;gap:9px;transition:all .2s ease'),
+    'transform:translateY(-1px);background:#000000'
+  );
+  var GOOGLE_BUTTON_DISABLED_EXTRA_STYLE = st('opacity:.55;cursor:default');
+  var LOADING_WRAP_STYLE = st('max-width:460px;margin:0 auto;padding:180px 40px;text-align:center');
+
+  // T11 — SCREEN-B (history), SCREEN-C (detail/re-run), SCREEN-D (account).
+  // Same "no design source, designed freely from the established visual
+  // language" note as SCREEN-A (plan.md O4) — reuses CMP-4 hero, CMP-8/15
+  // button tokens, CMP-12 vibe-tab tokens (VIBE_TABS_*), and CMP-13/14
+  // letter-card tokens rather than inventing new primitives, per plan.md
+  // "Frontend": "reuse existing components... no new visual primitives".
+  var NAV_LINK_BUTTON_RESET_STYLE = { border: 'none', background: 'transparent', padding: 0, margin: 0, font: 'inherit' };
+
+  var HISTORY_WRAP_STYLE = st('max-width:760px;margin:0 auto;padding:68px 40px 90px');
+  var HISTORY_LIST_STYLE = st('display:flex;flex-direction:column;gap:12px;margin-top:30px');
+  var HISTORY_ROW_STYLE = hoverMerge(
+    st('display:flex;align-items:center;gap:16px;padding:14px 16px;border:1px solid rgba(31,30,28,.09);border-radius:16px;background:#ffffff;cursor:pointer;text-align:left;width:100%;transition:all .15s ease'),
+    'border-color:rgba(31,30,28,.25);background:#fffefc'
+  );
+  var HISTORY_THUMB_STYLE = { width: 56, height: 56, borderRadius: 10, objectFit: 'cover', flexShrink: 0 };
+  var HISTORY_ROW_FILENAME_STYLE = st('font-size:14.5px;font-weight:600;color:#1f1e1c');
+  var HISTORY_ROW_META_STYLE = st('font-family:ui-monospace,Menlo,monospace;font-size:11px;color:#a09c94;margin-top:3px');
+  var HISTORY_EMPTY_STYLE = st('margin-top:60px;text-align:center;font-size:14.5px;color:#8a867f');
+  var THUMB_PLACEHOLDER_STYLE = { background: '#f1efeb' };
+
+  var DETAIL_WRAP_STYLE = st('max-width:760px;margin:0 auto;padding:52px 40px 90px');
+  var DETAIL_BACK_LINK_STYLE = hoverMerge(
+    st('cursor:pointer;border:none;background:transparent;padding:0;font-size:13px;color:#6e6a64;display:inline-flex;align-items:center;gap:6px;font-family:inherit'),
+    'color:#1f1e1c'
+  );
+  var DETAIL_IMAGE_WRAP_STYLE = st('margin-top:22px;border-radius:20px;overflow:hidden;max-width:660px;margin-left:auto;margin-right:auto');
+  var DETAIL_ACTIONS_ROW_STYLE = st('display:flex;align-items:center;justify-content:center;gap:12px;margin:26px 0 0;flex-wrap:wrap');
+  var DETAIL_STATUS_ROW_STYLE = st('display:flex;align-items:center;justify-content:center;gap:10px;margin-top:16px');
+  var DETAIL_RERUN_ERROR_STYLE = st('font-size:13.5px;font-weight:500;color:#1f1e1c;text-align:center;max-width:480px;margin:14px auto 0');
+
+  var ACCOUNT_WRAP_STYLE = st('max-width:560px;margin:0 auto;padding:68px 40px 90px');
+  var ACCOUNT_NOTE_STYLE = st('font-size:13.5px;line-height:1.65;color:#6e6a64;margin:14px 0 0');
+  var ACCOUNT_CARD_STYLE = st('margin-top:30px;background:#fffefc;border:1px solid rgba(31,30,28,.09);border-radius:26px;box-shadow:0 40px 90px -45px rgba(31,30,28,.25);padding:40px 42px;display:flex;flex-direction:column;gap:14px');
+  var ACCOUNT_LABEL_STYLE = st('font-size:11px;font-weight:600;letter-spacing:1.6px;text-transform:uppercase;color:#8a867f');
+  var ACCOUNT_CONFIRM_INPUT_STYLE = st('border:1px solid rgba(31,30,28,.2);border-radius:10px;padding:10px 13px;font-size:14px;font-family:inherit;color:#1f1e1c;background:#ffffff;width:100%;box-sizing:border-box');
+  var ACCOUNT_DANGER_BUTTON_STYLE = hoverMerge(
+    st('border:none;cursor:pointer;background:#1f1e1c;color:#f7f6f4;border-radius:999px;padding:12px 22px;font-size:13.5px;font-weight:500;transition:all .2s ease;align-self:flex-start'),
+    'background:#000000'
+  );
+  var ACCOUNT_DANGER_BUTTON_DISABLED_EXTRA_STYLE = st('opacity:.4;cursor:default');
 
   // ==========================================================================
   // 1. CONTENT DATA — verbatim from design/Lightnotes App.dc.html's logic
@@ -418,6 +513,177 @@
   }
 
   // ==========================================================================
+  // Auth — Firebase Auth against a LOCAL EMULATOR ONLY (T10, plan.md "Auth" +
+  // CLAUDE.md's Auth provider note). This app has no real Firebase project;
+  // FIREBASE_CONFIG is a PUBLIC, load-bearing PLACEHOLDER — the `demo-`
+  // project-id prefix is what makes the Firebase SDK treat every call as
+  // emulator-only, and `apiKey` carries no privilege in that mode. It is
+  // safe to commit (see plan.md "Frontend Firebase config is not a secret").
+  //
+  // `auth.useEmulator(url)` is firebase-compat's equivalent of the modular
+  // API's `connectAuthEmulator` — the compat build (vendored below) exposes
+  // no global `connectAuthEmulator` function, only `Auth#useEmulator`
+  // (confirmed against the vendored bundle before wiring this up).
+  // ==========================================================================
+
+  var FIREBASE_CONFIG = {
+    apiKey: 'demo-api-key',
+    projectId: 'demo-lightnotes',
+    authDomain: 'demo-lightnotes.firebaseapp.com'
+  };
+  var AUTH_EMULATOR_URL = 'http://127.0.0.1:9099';
+
+  firebase.initializeApp(FIREBASE_CONFIG);
+  var auth = firebase.auth();
+  auth.useEmulator(AUTH_EMULATOR_URL, { disableWarnings: true });
+
+  /**
+   * The single fetch wrapper every call to this app's own backend goes
+   * through (`/analyze` here; `/api/*` in T11) — attaches
+   * `Authorization: Bearer <idToken>` for the CURRENTLY signed-in user
+   * (AC36's token-attachment requirement, kept in one facade rather than
+   * inlined at each call site per code-standards). Rejects if no user is
+   * signed in; every caller only runs from a `view`/`stage` that already
+   * requires an authenticated user, so that should be unreachable in
+   * practice, not a normal error path.
+   */
+  function authorizedFetch(url, options) {
+    var user = auth.currentUser;
+    if (!user) return Promise.reject(new Error('Not signed in.'));
+    return user.getIdToken().then(function (idToken) {
+      var requestOptions = Object.assign({}, options);
+      requestOptions.headers = Object.assign({}, options && options.headers, { Authorization: 'Bearer ' + idToken });
+      return fetch(url, requestOptions);
+    });
+  }
+
+  /** Turns a `signInWithPopup` rejection into the same honest, plain-
+      language style the analyze flow's error stage uses (T8's
+      renderErrorBoxContent). The overwhelmingly common cause in this
+      local-only app is the auth emulator not running, so every unexpected
+      code funnels to that message rather than surfacing a raw Firebase
+      error code; a user-initiated cancel is not a failure worth showing. */
+  function describeAuthError(error) {
+    var code = (error && error.code) || '';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return null;
+    }
+    if (code === 'auth/popup-blocked') {
+      return 'Your browser blocked the sign-in popup. Allow popups for this site and try again.';
+    }
+    return 'Couldn’t reach the sign-in service. Make sure the local auth emulator is running (`make auth`) and try again.';
+  }
+
+  /**
+   * Renders an image from a URL that requires `Authorization: Bearer` (T11
+   * — `/api/photos/{id}/image`). A plain `<img src>` cannot attach that
+   * header, so this fetches the bytes through `authorizedFetch()`, turns
+   * them into an object URL, and revokes it on unmount/src change (no
+   * leaked blob URLs). One component, two call sites (the history list's
+   * thumbnails and SCREEN-C's stored-image display) — SOLID's single
+   * responsibility, not duplicated per screen.
+   */
+  // A browser's <img> cannot decode a RAW camera original (the stored bytes
+  // for these extensions), so fetching one only downloads up to ~50MB to end
+  // in a broken glyph. These are skipped fetch-first and shown as the
+  // placeholder instead (mirrors app/services/decode.py's RAW_EXTENSIONS).
+  var NON_RENDERABLE_EXTENSIONS = ['nef', 'cr3', 'arw', 'dng'];
+
+  class AuthorizedImage extends React.Component {
+    constructor(props) {
+      super(props);
+      this.state = { objectUrl: null, failed: false };
+    }
+    componentDidMount() { this._load(this.props.src); }
+    componentDidUpdate(prevProps) {
+      if (prevProps.src !== this.props.src) this._load(this.props.src);
+    }
+    componentWillUnmount() { this._revokeCurrent(); }
+    _revokeCurrent() {
+      if (this.state.objectUrl) URL.revokeObjectURL(this.state.objectUrl);
+    }
+    _isNonRenderable() {
+      var ext = (this.props.extension || '').toLowerCase();
+      return NON_RENDERABLE_EXTENSIONS.indexOf(ext) !== -1;
+    }
+    _load(src) {
+      this._revokeCurrent();
+      this.setState({ objectUrl: null, failed: false });
+      // A RAW original can't be shown in an <img>: skip the (potentially
+      // huge) fetch entirely and render the placeholder immediately. jpg/
+      // jpeg/png/webp/etc. still fetch as before.
+      if (this._isNonRenderable()) {
+        this.setState({ failed: true });
+        return;
+      }
+      authorizedFetch(src)
+        .then((response) => {
+          if (!response.ok) throw new Error('image fetch failed');
+          return response.blob();
+        })
+        .then((blob) => this.setState({ objectUrl: URL.createObjectURL(blob) }))
+        .catch(() => this.setState({ failed: true }));
+    }
+    render() {
+      var placeholderStyle = Object.assign({}, this.props.style, THUMB_PLACEHOLDER_STYLE);
+      if (this.state.failed || !this.state.objectUrl) return h('div', { style: placeholderStyle });
+      // onError catches the fetch-succeeded-but-undecodable case (a corrupt
+      // JPEG, or a raster route that returned bytes the browser can't
+      // render): flip to the same 'failed' placeholder instead of leaving a
+      // broken-image glyph on screen.
+      return h('img', {
+        src: this.state.objectUrl,
+        alt: this.props.alt || '',
+        style: this.props.style,
+        onError: () => this.setState({ failed: true })
+      });
+    }
+  }
+
+  /** Shot-context meta line + note for a STORED ResultVersion's own
+      focal/light columns (T11, SCREEN-C) — same derivation as the
+      just-analyzed results screen's resolvedFocalRecord()/
+      resolvedLightRecord() (App methods below), but reading a version's
+      own recorded values rather than live component state, since a stored
+      photo's shot context doesn't change after the fact. Kept as a
+      standalone pure function rather than refactoring those two methods,
+      to avoid touching the already-verified SCREEN-3 code path. */
+  function buildShotMetaAndNote(focalKey, lightKey) {
+    var focalRecord = focalKey && focalKey !== 'auto' ? (FOCALS.filter(function (f) { return f.k === focalKey; })[0] || null) : null;
+    var lightRecord = lightKey && lightKey !== 'auto' ? (LIGHTS.filter(function (l) { return l.k === lightKey; })[0] || null) : null;
+    var shotMeta = (focalRecord ? focalRecord.label : 'Focal length not specified') + ' · ' + (lightRecord ? lightRecord.short : 'light not specified');
+    var noteParts = [];
+    if (focalRecord && focalRecord.note) noteParts.push(focalRecord.note);
+    if (lightRecord && lightRecord.note) noteParts.push(lightRecord.note);
+    var shotNote = noteParts.length ? noteParts.join(', and ') + '. I’ve folded that into the moves below.' : '';
+    return { shotMeta: shotMeta, shotNote: shotNote };
+  }
+
+  /** Readable date for a photo row/detail header — `created_at` is an ISO
+      timestamp from the DB, shown in the caller's own locale. */
+  function formatPhotoDate(isoTimestamp) {
+    var parsed = new Date(isoTimestamp);
+    return isNaN(parsed.getTime()) ? isoTimestamp : parsed.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  }
+
+  /** Readable file size (bytes/KB/MB) for a photo row. */
+  function formatByteSize(byteSize) {
+    if (byteSize >= 1024 * 1024) return (byteSize / (1024 * 1024)).toFixed(1) + ' MB';
+    if (byteSize >= 1024) return Math.round(byteSize / 1024) + ' KB';
+    return byteSize + ' B';
+  }
+
+  /** Extracts the backend's safe `error.message` from a JSON error
+      envelope (app/errors.py's shape), falling back to `fallbackMessage`
+      for a network failure or an unparseable body — the same pattern T8's
+      `runAnalysis` established, reused by T11's history/detail/account
+      fetches rather than re-implemented per call site. */
+  function readErrorEnvelope(response, body, fallbackMessage) {
+    if (response.ok) return null;
+    return (body && body.error && body.error.message) || fallbackMessage;
+  }
+
+  // ==========================================================================
   // 4. The App component — state machine + persistent shell + the generative
   //    background, ported from design/Lightnotes App.dc.html's Component class.
   // ==========================================================================
@@ -460,11 +726,38 @@
       // pendingFileName: the upload's filename, shown in the analyzing STATUS
       //                  feed (T8 — replaces the mock's SAMPLES-derived file name)
       // reducedMotion: the live prefers-reduced-motion preference (T8 §7)
+      // view: the new top-level screen machine (T10), separate from `stage`
+      //       (plan.md "Architecture decision — one new top-level view, not
+      //       a router"): 'loading' (auth state not yet resolved) | 'signin'
+      //       (SCREEN-A) | 'home' (the idle/analyzing/done analyze flow
+      //       above) | 'history' (SCREEN-B) | 'detail' (SCREEN-C) |
+      //       'account' (SCREEN-D, all T11).
+      // user: the signed-in firebase.User, or null · authBusy/authError:
+      //       SCREEN-A's sign-in-in-flight / sign-in-failure state (T10)
+      //
+      // T11 — SCREEN-B (history): photosList/photosNextCursor/photosLoading/
+      //       photosLoaded/photosError. SCREEN-C (detail): detailPhotoId/
+      //       detailPhoto (the fetched PhotoDetail) / detailLoading/
+      //       detailError, detailVersionIndex (0 latest, 1 prior) /
+      //       detailVibe (this DETAIL screen's own vibe-tab pick, separate
+      //       from the analyze flow's `vibe` above), detailRerunBusy/
+      //       detailRerunError (AC19's preserve-on-failure — the prior
+      //       letter stays mounted; only this error line changes),
+      //       detailDeleteBusy/detailDeleteError (delete-photo, which
+      //       plan.md's Frontend section places on SCREEN-C). SCREEN-D
+      //       (account): accountConfirmText/accountDeleteBusy/
+      //       accountDeleteError.
       this.state = {
         stage: 'idle', copied: false, step: 0, signIdx: -1, sampleKey: null,
         vibe: 'natural', openMenu: null, focalKey: 'auto', lightKey: 'auto', result: null,
         dragActive: false, errorMessage: null, pendingFileName: null,
-        reducedMotion: readReducedMotionQuery().matches
+        reducedMotion: readReducedMotionQuery().matches,
+        view: 'loading', user: null, authBusy: false, authError: null,
+        photosList: [], photosNextCursor: null, photosLoading: false, photosLoaded: false, photosError: null,
+        detailPhotoId: null, detailPhoto: null, detailLoading: false, detailError: null,
+        detailVersionIndex: 0, detailVibe: 'natural', detailRerunBusy: false, detailRerunError: null,
+        detailDeleteBusy: false, detailDeleteError: null,
+        accountConfirmText: '', accountDeleteBusy: false, accountDeleteError: null
       };
 
       this.layers = [];   // parallax registry [{rate, el}] — rebuilt each render, moved on scroll
@@ -750,6 +1043,33 @@
       } else if (this._reducedMotionQuery.addListener) {
         this._reducedMotionQuery.addListener(this._onReducedMotionChange); // older Safari
       }
+
+      // T10 — the view machine is driven entirely by Firebase's own auth
+      // state (local persistence resolves without a network call, so this
+      // fires promptly even with the emulator down): signed in -> 'home',
+      // signed out -> 'signin'. Signing out also resets the analyze flow so
+      // a later sign-in (possibly a different account) never shows a stale
+      // result from the previous session — accounts make that a real
+      // privacy boundary, not just a UX nicety.
+      this._unsubscribeAuth = auth.onAuthStateChanged(function (user) {
+        if (user) {
+          self.setState({ user: user, view: 'home', authBusy: false, authError: null });
+        } else {
+          // T11 — also clear every history/detail/account field: a
+          // signed-out session must never leak into a later sign-in
+          // (possibly a different account, on a shared machine).
+          self.setState({
+            user: null, view: 'signin', stage: 'idle', result: null, copied: false,
+            step: 0, sampleKey: null, focalKey: 'auto', lightKey: 'auto',
+            openMenu: null, errorMessage: null, dragActive: false,
+            photosList: [], photosNextCursor: null, photosLoading: false, photosLoaded: false, photosError: null,
+            detailPhotoId: null, detailPhoto: null, detailLoading: false, detailError: null,
+            detailVersionIndex: 0, detailVibe: 'natural', detailRerunBusy: false, detailRerunError: null,
+            detailDeleteBusy: false, detailDeleteError: null,
+            accountConfirmText: '', accountDeleteBusy: false, accountDeleteError: null
+          });
+        }
+      });
     }
 
     /** Keeps the scroll-parallax listener in sync with a LIVE
@@ -776,6 +1096,7 @@
           this._reducedMotionQuery.removeListener(this._onReducedMotionChange);
         }
       }
+      if (this._unsubscribeAuth) this._unsubscribeAuth();
       this._timers.forEach(clearTimeout);
       clearTimeout(this._copyTimer);
       clearInterval(this._statusTicker);
@@ -839,7 +1160,13 @@
     _advanceToResults(analysisResult) {
       var previousIndex = this.state.signIdx < 0 ? (this._sign0 || 0) : this.state.signIdx;
       var nextIndex = (previousIndex + 1 + Math.floor(Math.random() * (SIGNOFFS.length - 1))) % SIGNOFFS.length;
-      this.setState({ stage: 'done', step: 0, signIdx: nextIndex, result: analysisResult });
+      // photosLoaded:false invalidates the cached history list so the next
+      // History open refetches: this just-analyzed photo was persisted server-
+      // side, but the client's cached list (only otherwise reset on sign-out)
+      // would never show it. openHistory() refetches from scratch when
+      // !photosLoaded, replacing photosList, so this one flag is the whole
+      // (minimal) invalidation — no need to also clear photosList/cursor here.
+      this.setState({ stage: 'done', step: 0, signIdx: nextIndex, result: analysisResult, photosLoaded: false });
       try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (error) { window.scrollTo(0, 0); }
     }
 
@@ -869,7 +1196,9 @@
       formData.append('file', file, file.name || 'upload');
       formData.append('focal', shotContext.focal);
       formData.append('light', shotContext.light);
-      fetch('/analyze', { method: 'POST', body: formData })
+      // T10 (AC36): every call to this app's own backend attaches
+      // `Authorization: Bearer` through the one authorizedFetch() facade.
+      authorizedFetch('/analyze', { method: 'POST', body: formData })
         .then((response) => response.json().catch(function () { return {}; }).then((body) => {
           if (!response.ok) {
             var backendError = new Error((body && body.error && body.error.message) || 'Something went wrong. Please try again.');
@@ -1002,21 +1331,254 @@
       this._copyTimer = setTimeout(() => this.setState({ copied: false }), 1800);
     };
 
+    /** SCREEN-A's "Continue with Google" action (T10) — the ONLY sign-in
+        provider (design-spec.md's Sign-in-provider note: against the
+        emulator every provider renders an identical fake chooser, so a
+        second button would be pure decoration). Success is handled entirely
+        by the onAuthStateChanged listener above (it flips `view` to
+        'home'); this only owns the busy/error UI around the popup call. */
+    signIn = () => {
+      this.setState({ authBusy: true, authError: null });
+      var provider = new firebase.auth.GoogleAuthProvider();
+      auth.signInWithPopup(provider).then(
+        () => { this.setState({ authBusy: false }); },
+        (error) => { this.setState({ authBusy: false, authError: describeAuthError(error) }); }
+      );
+    };
+
+    /** Nav "Sign out" action — the onAuthStateChanged listener does the
+        actual state reset (view -> 'signin', analyze flow cleared); this
+        just tells Firebase the session is over. */
+    signOut = () => {
+      auth.signOut();
+    };
+
+    /** Wordmark click (T11) — returns to the analyze flow (`view: 'home'`)
+        from any authenticated screen; the design gives no other way back
+        from history/detail/account, so this is the freely-designed
+        resolution (logo-returns-home is a standard enough web idiom that
+        it needs no further explanation on the sign-in-less screens). */
+    goHome = () => {
+      if (this.state.user) this.setState({ view: 'home' });
+    };
+
+    /** SCREEN-B — fetches ONE page of the caller's photo history through
+        `GET /api/photos` (AC17's keyset cursor). `cursor` is `null` for the
+        first page; passing the previous page's `next_cursor` appends
+        (T11's "Load more"). Owner-scoping happens entirely server-side
+        (the route reads `claims.uid`, T5) — nothing photo-specific is sent
+        beyond the cursor itself. */
+    loadPhotos = (cursor) => {
+      if (this.state.photosLoading) return;
+      this.setState({ photosLoading: true, photosError: null });
+      var url = '/api/photos' + (cursor ? ('?cursor=' + encodeURIComponent(cursor)) : '');
+      authorizedFetch(url)
+        .then((response) => response.json().catch(() => ({})).then((body) => {
+          var errorMessage = readErrorEnvelope(response, body, 'Could not load your photo history.');
+          if (errorMessage) throw new Error(errorMessage);
+          return body;
+        }))
+        .then((body) => {
+          this.setState(function (state) {
+            return {
+              photosLoading: false,
+              photosLoaded: true,
+              photosList: cursor ? state.photosList.concat(body.photos) : body.photos,
+              photosNextCursor: body.next_cursor
+            };
+          });
+        })
+        .catch((error) => {
+          this.setState({ photosLoading: false, photosLoaded: true, photosError: error.message });
+        });
+    };
+
+    /** "Load more" — the next page keyed off the last-seen `next_cursor`. */
+    loadMorePhotos = () => {
+      if (this.state.photosNextCursor) this.loadPhotos(this.state.photosNextCursor);
+    };
+
+    /** Nav "History" action — switches to SCREEN-B and fetches the first
+        page when the cached list is stale (`!photosLoaded`). The cache is
+        invalidated on sign-out (a fresh session) and on a successful
+        analyze (`_advanceToResults` sets `photosLoaded:false`, since that
+        new photo isn't in the cached list); delete keeps `photosList` in
+        sync in place, and a re-run doesn't change which photos exist. So a
+        return visit re-uses the cache unless one of those invalidations
+        fired. */
+    openHistory = () => {
+      this.setState({ view: 'history' });
+      if (!this.state.photosLoaded && !this.state.photosLoading) this.loadPhotos(null);
+    };
+
+    /** SCREEN-B row click / re-entry point for SCREEN-C — fetches one
+        photo's full detail (`GET /api/photos/{id}`, its ≤2 result
+        versions) and resets the per-visit detail state (version/vibe pick,
+        any earlier re-run/delete error) so re-opening a different photo
+        never shows a stale error banner from the last one. */
+    openPhoto = (photoId) => {
+      this._detailSignOff = SIGNOFFS[Math.floor(Math.random() * SIGNOFFS.length)];
+      this.setState({
+        view: 'detail', detailPhotoId: photoId, detailPhoto: null,
+        detailLoading: true, detailError: null, detailVersionIndex: 0, detailVibe: 'natural',
+        detailRerunBusy: false, detailRerunError: null, detailDeleteBusy: false, detailDeleteError: null
+      });
+      authorizedFetch('/api/photos/' + photoId)
+        .then((response) => response.json().catch(() => ({})).then((body) => {
+          var errorMessage = readErrorEnvelope(response, body, 'Could not load this photo.');
+          if (errorMessage) throw new Error(errorMessage);
+          return body;
+        }))
+        .then((detail) => this.setState({ detailLoading: false, detailPhoto: detail }))
+        .catch((error) => this.setState({ detailLoading: false, detailError: error.message }));
+    };
+
+    /** SCREEN-C "Re-run analysis" — re-analyzes the CURRENT latest version's
+        own focal/light (`POST /api/photos/{id}/rerun`, AC18-21). The prior
+        letter/image are never removed from the screen while this runs or
+        if it fails (AC19's preserve-on-failure MADE VISIBLE — only the
+        status/error line changes); on success the whole detail is
+        re-fetched rather than hand-assembling the new ResultVersion, since
+        the backend alone owns its id/created_at and the 2-version
+        eviction. */
+    rerunPhoto = () => {
+      var photo = this.state.detailPhoto;
+      if (!photo || !photo.results.length || this.state.detailRerunBusy) return;
+      var latestVersion = photo.results[0];
+      this.setState({ detailRerunBusy: true, detailRerunError: null });
+      authorizedFetch('/api/photos/' + photo.id + '/rerun', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ focal: latestVersion.focal, light: latestVersion.light })
+      })
+        .then((response) => response.json().catch(() => ({})).then((body) => {
+          var errorMessage = readErrorEnvelope(response, body, 'Re-run failed. Please try again.');
+          if (errorMessage) throw new Error(errorMessage);
+          return body;
+        }))
+        .then(() => { this.setState({ detailRerunBusy: false }); this.openPhoto(photo.id); })
+        .catch((error) => { this.setState({ detailRerunBusy: false, detailRerunError: error.message }); });
+    };
+
+    /** SCREEN-C "Delete this photo" (plan.md's Frontend section places
+        delete-photo on SCREEN-C, not SCREEN-D). A native `window.confirm`
+        is the whole confirmation step — deliberately lighter than delete-
+        ACCOUNT's typed confirmation (plan.md: that one defends the
+        realistic misclick risk on an irreversible, much heavier action;
+        this is one photo, and "no new visual primitives" rules out
+        building a bespoke modal for it). On success, drops the photo from
+        the cached history list (if present) and returns to it. */
+    deletePhoto = () => {
+      var photo = this.state.detailPhoto;
+      if (!photo || this.state.detailDeleteBusy) return;
+      if (!window.confirm('Delete this photo and its analysis history? This can’t be undone.')) return;
+      this.setState({ detailDeleteBusy: true, detailDeleteError: null });
+      authorizedFetch('/api/photos/' + photo.id, { method: 'DELETE' })
+        .then((response) => {
+          if (response.ok || response.status === 204) return null;
+          return response.json().catch(() => ({})).then((body) => {
+            throw new Error(readErrorEnvelope(response, body, 'Could not delete this photo. Please try again.'));
+          });
+        })
+        .then(() => {
+          this.setState(function (state) {
+            return { photosList: state.photosList.filter(function (row) { return row.id !== photo.id; }) };
+          });
+          this.openHistory();
+        })
+        .catch((error) => {
+          this.setState({ detailDeleteBusy: false, detailDeleteError: error.message });
+        });
+    };
+
+    /** Nav "Account" action — always starts SCREEN-D with a blank
+        confirmation field and no stale error, whether this is the first
+        visit or a return trip. */
+    openAccount = () => {
+      this.setState({ view: 'account', accountConfirmText: '', accountDeleteError: null });
+    };
+
+    /** SCREEN-D "Delete my account" — gated on the EXACT typed
+        confirmation string matching the backend schema's literal
+        (`DeleteConfirm.confirm`, T7/T8) client-side too, so the button is
+        disabled rather than merely rejecting the request after a click.
+        On success, signs out client-side as well — the account (and its
+        Firebase user) is already gone server-side, so the SDK's local
+        session must not keep pointing at a uid that no longer exists. */
+    deleteAccount = () => {
+      if (this.state.accountConfirmText !== 'DELETE MY ACCOUNT' || this.state.accountDeleteBusy) return;
+      this.setState({ accountDeleteBusy: true, accountDeleteError: null });
+      authorizedFetch('/api/account', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: this.state.accountConfirmText })
+      })
+        .then((response) => {
+          if (response.ok || response.status === 204) return this.signOut();
+          return response.json().catch(() => ({})).then((body) => {
+            throw new Error(readErrorEnvelope(response, body, 'Could not delete your account. Please try again.'));
+          });
+        })
+        .catch((error) => {
+          this.setState({ accountDeleteBusy: false, accountDeleteError: error.message });
+        });
+    };
+
+    /** One authenticated-nav text link (T11's History/Account) — a real
+        `<button>` reset to look like the plain-text nav link style, so
+        History/Account are keyboard-focusable/activatable exactly like the
+        Sign in/out pill became in T10 (not the design's decorative plain
+        `<span>` links, which stay `<span>`s below since they remain
+        non-interactive on the pre-auth screens). */
+    renderNavActionLink(key, label, onClick) {
+      return h(Hoverable, { key: key, render: function (hovered, onEnter, onLeave) {
+        return h('button', {
+          type: 'button', onClick: onClick, onMouseEnter: onEnter, onMouseLeave: onLeave,
+          style: Object.assign({}, NAV_LINK_BUTTON_RESET_STYLE, NAV_LINK_STYLE(hovered))
+        }, label);
+      } });
+    }
+
     renderNav() {
+      var signedIn = !!this.state.user;
+      var pillLabel = signedIn ? 'Sign out' : 'Sign in';
+      var pillAction = signedIn ? this.signOut : this.signIn;
+      // T11 — once authenticated, the design's decorative "How it
+      // works"/"Examples" marketing links no longer make sense inside the
+      // app shell; they're replaced by the real History/Account
+      // destinations plan.md's Frontend section calls for. Signed-out
+      // visitors (SCREEN-A/loading) still see the original decorative pair.
+      var navLinkElements = signedIn
+        ? [this.renderNavActionLink('history', 'History', this.openHistory), this.renderNavActionLink('account', 'Account', this.openAccount)]
+        : [
+            h(Hoverable, { key: 'how', render: function (hovered, onEnter, onLeave) {
+              return h('span', { style: NAV_LINK_STYLE(hovered), onMouseEnter: onEnter, onMouseLeave: onLeave }, 'How it works');
+            } }),
+            h(Hoverable, { key: 'examples', render: function (hovered, onEnter, onLeave) {
+              return h('span', { style: NAV_LINK_STYLE(hovered), onMouseEnter: onEnter, onMouseLeave: onLeave }, 'Examples');
+            } })
+          ];
       return h('div', { style: NAV_BAR_STYLE },
-        h('div', { key: 'wordmark', style: WORDMARK_WRAP_STYLE },
+        h('div', {
+          key: 'wordmark', style: signedIn ? Object.assign({}, WORDMARK_WRAP_STYLE, { cursor: 'pointer' }) : WORDMARK_WRAP_STYLE,
+          onClick: signedIn ? this.goHome : undefined
+        },
           h('div', { style: WORDMARK_RING_STYLE }, h('div', { style: WORDMARK_DOT_STYLE })),
           h('span', { style: WORDMARK_TEXT_STYLE }, 'Lightnotes')
         ),
         h('div', { key: 'links', style: NAV_LINKS_WRAP_STYLE },
-          h(Hoverable, { key: 'how', render: function (hovered, onEnter, onLeave) {
-            return h('span', { style: NAV_LINK_STYLE(hovered), onMouseEnter: onEnter, onMouseLeave: onLeave }, 'How it works');
-          } }),
-          h(Hoverable, { key: 'examples', render: function (hovered, onEnter, onLeave) {
-            return h('span', { style: NAV_LINK_STYLE(hovered), onMouseEnter: onEnter, onMouseLeave: onLeave }, 'Examples');
-          } }),
+          navLinkElements,
+          // T10 — the decorative pill becomes functional: toggles Sign in /
+          // Sign out by auth state (AC36). A real <button> (not the design's
+          // plain span) so it is natively keyboard-focusable/activatable,
+          // matching every other real control in this file (Copy/Reset/
+          // Try-another-photo) — the design never depicted focus states for
+          // its decorative version (design-spec.md §2 open items).
           h(Hoverable, { key: 'signin', render: function (hovered, onEnter, onLeave) {
-            return h('span', { style: NAV_SIGNIN_STYLE(hovered), onMouseEnter: onEnter, onMouseLeave: onLeave }, 'Sign in');
+            return h('button', {
+              type: 'button', onClick: pillAction, onMouseEnter: onEnter, onMouseLeave: onLeave,
+              style: NAV_SIGNIN_STYLE(hovered)
+            }, pillLabel);
           } })
         )
       );
@@ -1187,7 +1749,10 @@
 
     renderHowItWorks() {
       var columns = [
-        { numeral: '01', title: 'Drop your RAW', prose: 'Straight off the card — NEF, CR3, ARW or DNG. No account, no upload.' },
+        // T10 (AC36, O5): the old "no accounts, no uploads" promise is now
+        // false — accounts exist and every analysis is saved to the
+        // caller's private history. Replaced, not left in place.
+        { numeral: '01', title: 'Drop your RAW', prose: 'Straight off the card — NEF, CR3, ARW or DNG. Saved privately to your own history.' },
         { numeral: '02', title: 'We read the light', prose: 'Histogram, white balance, noise and edges — the boring part, done for you.' },
         { numeral: '03', title: 'Follow the recipe', prose: 'A dozen friendly moves, in plain words, in the order you’d do them in Lightroom.' }
       ];
@@ -1232,8 +1797,14 @@
       );
     }
 
-    renderVibeTabs(activeKey) {
+    /** CMP-12, the vibe-tab segmented control — reused as-is by SCREEN-C's
+        letter (T11) via the optional `onSelect` param (defaults to the
+        analyze flow's own `this.state.vibe` when omitted, so the existing
+        SCREEN-3 call site below is byte-for-byte unchanged — no regression
+        risk on an already-verified path). */
+    renderVibeTabs(activeKey, onSelect) {
       var self = this;
+      var selectVibe = onSelect || function (key) { self.setState({ vibe: key, copied: false }); };
       return h('div', { style: VIBE_TABS_WRAP_STYLE },
         h('div', { key: 'label', style: VIBE_TABS_LABEL_STYLE }, 'Editing vibe'),
         h('div', { key: 'track', style: VIBE_TABS_TRACK_STYLE },
@@ -1243,7 +1814,7 @@
             }
             return h(Hoverable, { key: vibe.k, render: function (hovered, onEnter, onLeave) {
               return h('button', {
-                type: 'button', onClick: function () { self.setState({ vibe: vibe.k, copied: false }); },
+                type: 'button', onClick: function () { selectVibe(vibe.k); },
                 onMouseEnter: onEnter, onMouseLeave: onLeave, style: VIBE_TAB_INACTIVE_STYLE(hovered)
               }, vibe.label);
             } });
@@ -1299,14 +1870,245 @@
       return h('div', { style: FOOTER_STYLE }, 'LIGHTNOTES · YOUR RAW STAYS ON YOUR DEVICE');
     }
 
+    /** `view === 'loading'` — the brief window before Firebase's local
+        persistence resolves the initial auth state (T10). Deliberately
+        minimal (no spinner/motion): this resolves promptly off local
+        storage with no network round-trip, so a heavier loading treatment
+        would mostly just flash. */
+    renderLoading() {
+      return h('div', { key: 'loading', 'data-screen-label': 'Loading', style: LOADING_WRAP_STYLE },
+        h('p', { style: SIGNIN_NOTE_STYLE }, 'Loading…')
+      );
+    }
+
+    /** SCREEN-A — Sign in (T10, AC36). Centered card in the existing shell:
+        eyebrow + serif headline + a single "Continue with Google" ink pill
+        (the only provider — see signIn()'s docstring) + an honest note that
+        this runs against a local emulator. A sign-in failure — almost
+        always the emulator not running — reuses the exact error-box visual
+        language (ERROR_MARK_RING/GLYPH/MESSAGE) the analyze flow's
+        renderErrorBoxContent uses, per plan.md's "Frontend" section. */
+    renderSignIn() {
+      var busy = this.state.authBusy;
+      var googleButtonStyle = function (hovered) {
+        var base = GOOGLE_BUTTON_STYLE(hovered);
+        return busy ? Object.assign({}, base, GOOGLE_BUTTON_DISABLED_EXTRA_STYLE) : base;
+      };
+      return h('div', { key: 'signin', 'data-screen-label': 'Sign in', style: SIGNIN_WRAP_STYLE },
+        h('div', { key: 'eyebrow', style: EYEBROW_STYLE }, 'Private, per-account history'),
+        h('h1', { key: 'headline', style: SIGNIN_HEADLINE_STYLE }, 'Sign in to Lightnotes.'),
+        h('p', { key: 'sub', style: HERO_SUB_STYLE }, 'Your uploads, results and re-runs are kept private to your account.'),
+        h('div', { key: 'card', style: SIGNIN_CARD_STYLE },
+          this.state.authError
+            ? h('div', { key: 'error', style: SIGNIN_ERROR_WRAP_STYLE },
+                h('div', { key: 'mark', style: ERROR_MARK_RING_STYLE }, h('span', { style: ERROR_MARK_GLYPH_STYLE }, '!')),
+                h('div', { key: 'message', style: ERROR_MESSAGE_STYLE }, this.state.authError)
+              )
+            : null,
+          h(Hoverable, { key: 'google', render: (hovered, onEnter, onLeave) => h('button', {
+            type: 'button', disabled: busy, onClick: this.signIn,
+            onMouseEnter: onEnter, onMouseLeave: onLeave, style: googleButtonStyle(hovered)
+          }, busy ? 'Signing in…' : 'Continue with Google') }),
+          h('p', { key: 'note', style: SIGNIN_NOTE_STYLE }, 'Runs against a local Firebase Auth emulator — no real Google account is contacted.')
+        )
+      );
+    }
+
+    /** One SCREEN-B row: thumbnail (CMP-4-adjacent, via AuthorizedImage) +
+        filename + date/size meta, the whole row clickable through to
+        SCREEN-C. NOTE — plan.md's Frontend prose calls for a "latest-result
+        summary" per row, but `PhotoSummary` (T5, ASVS 15.3.1 "minimal
+        response fields") deliberately carries metadata only, no analysis
+        content; the full letter is one click away via the detail endpoint
+        the design/plan for that schema already settled. This row shows
+        every field the list response actually has. */
+    renderHistoryRow(photo) {
+      var self = this;
+      return h(Hoverable, { key: photo.id, render: function (hovered, onEnter, onLeave) {
+        return h('button', {
+          type: 'button', onClick: function () { self.openPhoto(photo.id); },
+          onMouseEnter: onEnter, onMouseLeave: onLeave, style: HISTORY_ROW_STYLE(hovered)
+        },
+          h(AuthorizedImage, { key: 'thumb', src: '/api/photos/' + photo.id + '/image', extension: photo.extension, style: HISTORY_THUMB_STYLE, alt: photo.display_filename }),
+          h('div', { key: 'meta' },
+            h('div', { style: HISTORY_ROW_FILENAME_STYLE }, photo.display_filename),
+            h('div', { style: HISTORY_ROW_META_STYLE }, formatPhotoDate(photo.created_at) + ' · ' + formatByteSize(photo.byte_size))
+          )
+        );
+      } });
+    }
+
+    /** SCREEN-B — Photo history (T11, AC36). `GET /api/photos`, keyset-
+        paginated (AC17); "Load more" drives the cursor. Empty state per
+        plan.md's exact copy. */
+    renderHistory() {
+      var self = this;
+      var showEmptyState = !this.state.photosLoading && this.state.photosLoaded && this.state.photosList.length === 0 && !this.state.photosError;
+      return h('div', { key: 'history', 'data-screen-label': 'Photo history', style: HISTORY_WRAP_STYLE },
+        h('div', { key: 'eyebrow', style: EYEBROW_STYLE }, 'Your photos'),
+        h('h1', { key: 'headline', style: H1_RESULTS_STYLE }, 'Photo history.'),
+        this.state.photosError ? h('p', { key: 'error', style: ERROR_MESSAGE_STYLE }, this.state.photosError) : null,
+        showEmptyState ? h('p', { key: 'empty', style: HISTORY_EMPTY_STYLE }, 'No photos yet — analyze your first RAW.') : null,
+        (this.state.photosLoading && this.state.photosList.length === 0) ? h('p', { key: 'loading', style: SIGNIN_NOTE_STYLE }, 'Loading…') : null,
+        h('div', { key: 'list', style: HISTORY_LIST_STYLE },
+          this.state.photosList.map(function (photo) { return self.renderHistoryRow(photo); })
+        ),
+        this.state.photosNextCursor ? h('div', { key: 'load-more', style: { textAlign: 'center', marginTop: 22 } },
+          h(Hoverable, { render: (hovered, onEnter, onLeave) => h('button', {
+            type: 'button', disabled: this.state.photosLoading, onClick: this.loadMorePhotos,
+            onMouseEnter: onEnter, onMouseLeave: onLeave, style: RESET_BUTTON_STYLE(hovered)
+          }, this.state.photosLoading ? 'Loading…' : 'Load more') })
+        ) : null
+      );
+    }
+
+    /** SCREEN-C's latest/prior switcher — CMP-12's exact visual pattern
+        (VIBE_TABS_*), reused for two static options rather than the
+        analyze flow's four VIBES (plan.md: "reusing CMP-12 tabs"). Renders
+        nothing when there's only one stored version — a fresh photo with
+        no re-run yet has nothing to switch between. */
+    renderVersionSwitcher(resultsCount) {
+      if (resultsCount < 2) return null;
+      var self = this;
+      var options = [{ index: 0, label: 'Latest' }, { index: 1, label: 'Prior version' }];
+      return h('div', { key: 'version-switcher', style: VIBE_TABS_WRAP_STYLE },
+        h('div', { key: 'label', style: VIBE_TABS_LABEL_STYLE }, 'Version'),
+        h('div', { key: 'track', style: VIBE_TABS_TRACK_STYLE },
+          options.map(function (option) {
+            if (option.index === self.state.detailVersionIndex) {
+              return h('button', { key: option.index, type: 'button', style: VIBE_TAB_ACTIVE_STYLE }, option.label);
+            }
+            return h(Hoverable, { key: option.index, render: function (hovered, onEnter, onLeave) {
+              return h('button', {
+                type: 'button', onClick: function () { self.setState({ detailVersionIndex: option.index, detailVibe: 'natural' }); },
+                onMouseEnter: onEnter, onMouseLeave: onLeave, style: VIBE_TAB_INACTIVE_STYLE(hovered)
+              }, option.label);
+            } });
+          })
+        )
+      );
+    }
+
+    /** SCREEN-C — Photo detail / re-run (T11, AC36). The stored image
+        (AuthorizedImage) + the latest/prior switcher + CMP-13's exact
+        letter card (`renderLetter`/LETTER_CARD_STYLE, unchanged from
+        SCREEN-3) + "Re-run analysis" + "Delete this photo". Re-run in
+        flight or failed NEVER unmounts the letter — AC19's preserve-on-
+        failure made visible; only the status/error line below the actions
+        row changes. */
+    renderDetail() {
+      var self = this;
+      if (this.state.detailLoading) {
+        return h('div', { key: 'detail', 'data-screen-label': 'Photo detail', style: LOADING_WRAP_STYLE },
+          h('p', { style: SIGNIN_NOTE_STYLE }, 'Loading…')
+        );
+      }
+      if (this.state.detailError) {
+        return h('div', { key: 'detail', 'data-screen-label': 'Photo detail', style: LOADING_WRAP_STYLE },
+          h('div', { key: 'error', style: SIGNIN_ERROR_WRAP_STYLE },
+            h('div', { key: 'mark', style: ERROR_MARK_RING_STYLE }, h('span', { style: ERROR_MARK_GLYPH_STYLE }, '!')),
+            h('div', { key: 'message', style: ERROR_MESSAGE_STYLE }, this.state.detailError)
+          ),
+          h(Hoverable, { render: (hovered, onEnter, onLeave) => h('button', {
+            type: 'button', onClick: this.openHistory, onMouseEnter: onEnter, onMouseLeave: onLeave, style: RESET_BUTTON_STYLE(hovered)
+          }, 'Back to history') })
+        );
+      }
+      var photo = this.state.detailPhoto;
+      if (!photo || !photo.results.length) return null;
+
+      var versionIndex = Math.min(this.state.detailVersionIndex, photo.results.length - 1);
+      var version = photo.results[versionIndex];
+      var vibeKey = version.analysis.vibes[this.state.detailVibe] ? this.state.detailVibe : 'natural';
+      var shotMetaAndNote = buildShotMetaAndNote(version.focal, version.light);
+      var signOff = this._detailSignOff || SIGNOFFS[0];
+      var rerunDisabled = this.state.detailRerunBusy || this.state.detailDeleteBusy;
+
+      return h('div', { key: 'detail', 'data-screen-label': 'Photo detail', style: DETAIL_WRAP_STYLE },
+        h(Hoverable, { key: 'back', render: (hovered, onEnter, onLeave) => h('button', {
+          type: 'button', onClick: this.openHistory, onMouseEnter: onEnter, onMouseLeave: onLeave, style: DETAIL_BACK_LINK_STYLE(hovered)
+        }, '← Back to history') }),
+        h('div', { key: 'eyebrow', style: Object.assign({}, EYEBROW_STYLE, { marginTop: 14 }) }, 'Photo detail'),
+        h('h1', { key: 'headline', style: H1_RESULTS_STYLE }, photo.display_filename),
+        h('div', { key: 'image', style: DETAIL_IMAGE_WRAP_STYLE },
+          h(AuthorizedImage, { src: '/api/photos/' + photo.id + '/image', extension: photo.extension, alt: photo.display_filename, style: { width: '100%', maxHeight: 420, objectFit: 'cover', display: 'block' } })
+        ),
+        this.renderVersionSwitcher(photo.results.length),
+        this.renderVibeTabs(vibeKey, function (key) { self.setState({ detailVibe: key }); }),
+        h('div', { key: 'card', style: LETTER_CARD_STYLE },
+          h('div', { key: 'card-header', style: LETTER_HEADER_ROW_STYLE },
+            h('span', { key: 'label', style: LABEL_PILL_STYLE }, 'From your Lightnotes editor'),
+            h('span', { key: 'meta', style: LETTER_META_STYLE }, version.analysis.file + ' · ' + version.analysis.date + ' · ' + shotMetaAndNote.shotMeta)
+          ),
+          h('div', { key: 'card-body', style: LETTER_BODY_STYLE }, renderLetter(version.analysis, vibeKey, shotMetaAndNote.shotNote, signOff)),
+          h('div', { key: 'ps', style: PS_ROW_STYLE }, 'P.S. These are starting points, not laws — trust your eye over my math.')
+        ),
+        h('div', { key: 'actions', style: DETAIL_ACTIONS_ROW_STYLE },
+          h(Hoverable, { key: 'rerun', render: (hovered, onEnter, onLeave) => h('button', {
+            type: 'button', disabled: rerunDisabled, onClick: this.rerunPhoto,
+            onMouseEnter: onEnter, onMouseLeave: onLeave, style: COPY_BUTTON_STYLE(hovered)
+          }, this.state.detailRerunBusy ? 'Re-running…' : 'Re-run analysis') }),
+          h(Hoverable, { key: 'delete', render: (hovered, onEnter, onLeave) => h('button', {
+            type: 'button', disabled: rerunDisabled, onClick: this.deletePhoto,
+            onMouseEnter: onEnter, onMouseLeave: onLeave, style: RESET_BUTTON_STYLE(hovered)
+          }, this.state.detailDeleteBusy ? 'Deleting…' : 'Delete this photo') })
+        ),
+        this.state.detailRerunBusy ? h('div', { key: 'rerun-status', style: DETAIL_STATUS_ROW_STYLE },
+          buildSpinner(this.state.reducedMotion),
+          h('span', { style: STATUS_TEXT_STYLE }, 'Re-running analysis…')
+        ) : null,
+        this.state.detailRerunError ? h('p', { key: 'rerun-error', style: DETAIL_RERUN_ERROR_STYLE }, this.state.detailRerunError) : null,
+        this.state.detailDeleteError ? h('p', { key: 'delete-error', style: DETAIL_RERUN_ERROR_STYLE }, this.state.detailDeleteError) : null
+      );
+    }
+
+    /** SCREEN-D — Account (T11, AC36). An honest note about the shared
+        daily Claude cap and where data lives (plan.md's "an honest note
+        about the daily Claude cap and where data lives (`var/`)"), plus
+        delete-my-account gated on the exact typed confirmation the backend
+        schema requires (`DeleteConfirm.confirm`). */
+    renderAccount() {
+      var confirmed = this.state.accountConfirmText === 'DELETE MY ACCOUNT';
+      var busy = this.state.accountDeleteBusy;
+      var buttonStyle = function (hovered) {
+        var base = ACCOUNT_DANGER_BUTTON_STYLE(hovered);
+        return (!confirmed || busy) ? Object.assign({}, base, ACCOUNT_DANGER_BUTTON_DISABLED_EXTRA_STYLE) : base;
+      };
+      return h('div', { key: 'account', 'data-screen-label': 'Account', style: ACCOUNT_WRAP_STYLE },
+        h('div', { key: 'eyebrow', style: EYEBROW_STYLE }, 'Account'),
+        h('h1', { key: 'headline', style: H1_RESULTS_STYLE }, 'Your account.'),
+        h('p', { key: 'cap-note', style: ACCOUNT_NOTE_STYLE }, 'Every analysis and re-run counts against this app’s shared daily Claude budget — once it’s reached, new analyses are refused until it resets. Your photos and results live locally in this app’s own storage (var/) — nothing is sent anywhere else.'),
+        h('div', { key: 'card', style: ACCOUNT_CARD_STYLE },
+          h('div', { key: 'label', style: ACCOUNT_LABEL_STYLE }, 'Delete your account'),
+          h('p', { key: 'warn', style: ACCOUNT_NOTE_STYLE }, 'This permanently deletes every photo and result and signs you out for good — there is no undo. Type ', h('strong', { key: 'strong' }, 'DELETE MY ACCOUNT'), ' to confirm.'),
+          h('input', {
+            key: 'confirm-input', type: 'text', value: this.state.accountConfirmText,
+            onChange: (event) => this.setState({ accountConfirmText: event.target.value }),
+            placeholder: 'DELETE MY ACCOUNT', style: ACCOUNT_CONFIRM_INPUT_STYLE
+          }),
+          this.state.accountDeleteError ? h('p', { key: 'error', style: Object.assign({}, ERROR_MESSAGE_STYLE, { textAlign: 'left' }) }, this.state.accountDeleteError) : null,
+          h(Hoverable, { key: 'delete-button', render: (hovered, onEnter, onLeave) => h('button', {
+            type: 'button', disabled: !confirmed || busy, onClick: this.deleteAccount,
+            onMouseEnter: onEnter, onMouseLeave: onLeave, style: buttonStyle(hovered)
+          }, busy ? 'Deleting…' : 'Delete my account') })
+        )
+      );
+    }
+
     render() {
+      var view = this.state.view;
       var stage = this.state.stage;
       return h('div', null,
         h('div', { key: 'bg-layer', style: BG_FIXED_LAYER_STYLE }, this.buildBackground()),
         h('div', { key: 'content', style: CONTENT_COLUMN_STYLE },
           this.renderNav(),
-          stage !== 'done' ? this.renderHomeAndAnalyzing() : null,
-          stage === 'done' ? this.renderResults() : null,
+          view === 'loading' ? this.renderLoading() : null,
+          view === 'signin' ? this.renderSignIn() : null,
+          view === 'home' && stage !== 'done' ? this.renderHomeAndAnalyzing() : null,
+          view === 'home' && stage === 'done' ? this.renderResults() : null,
+          view === 'history' ? this.renderHistory() : null,
+          view === 'detail' ? this.renderDetail() : null,
+          view === 'account' ? this.renderAccount() : null,
           this.renderFooter()
         )
       );

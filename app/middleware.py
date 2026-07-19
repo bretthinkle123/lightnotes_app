@@ -9,22 +9,34 @@ Ordering (outermost -> innermost, applied by `register_middleware`):
      (including the error envelope) can log/echo it.
   2. SecurityHeadersMiddleware — set on every response, including errors.
   3. CORSMiddleware — same-origin allowlist, rejected before any work.
-  4. EdgeThrottleMiddleware — Tier-1, IP-keyed, /analyze only.
+  4. EdgeThrottleMiddleware — Tier-1, IP-keyed, /analyze + /rerun.
   5. (innermost) the route handler, wrapped by app/errors.py's exception
      handlers — registered separately via `register_error_handlers`.
+
+This module also holds `require_user_quota` — the Tier-2, per-**uid**
+throttle. It is deliberately NOT in the middleware chain above: it is a
+FastAPI dependency a route declares `Depends(require_auth)`-after (plan.md
+"Spend control", Layer 2), because keying a rate limit at a pre-auth
+middleware hook is the exact defect `api-edge-conventions` names — the
+principal doesn't exist yet at that point, so the key silently degrades to
+IP, which Tier-1 above already covers. Living here rather than in
+`app/auth/` keeps every rate-limit concern (the shared `_InProcessRateLimiter`
+class, both tier instances) in one module.
 """
 
 import os
+import re
 import time
 import uuid
 
 import structlog
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
+from app.auth import Claims, require_auth
 from app.errors import build_error_envelope
 from app.logging import get_logger
 
@@ -94,8 +106,20 @@ SECURITY_HEADERS = {
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com; "
         "script-src 'self'; "
-        "img-src 'self' data:; "
-        "connect-src 'self'"
+        # `blob:` is load-bearing, not decorative: the frontend's
+        # AuthorizedImage renders every private photo (history thumbnails +
+        # the detail image) through URL.createObjectURL() — a `blob:` URL —
+        # because a plain <img src> can't attach the `Authorization: Bearer`
+        # header the `/api/photos/{id}/image` route requires. `data:` stays
+        # for any inline data-URI asset; `'self'` for same-origin images.
+        "img-src 'self' data: blob:; "
+        # 'self' plus the loopback Firebase Auth emulator (firebase.json,
+        # 127.0.0.1:9099) — the frontend Firebase JS SDK talks to it
+        # directly via fetch/XHR (connectAuthEmulator). Both loopback
+        # spellings are listed because CSP matches origins exactly (no
+        # hostname-equivalence), and a browser may resolve either
+        # `127.0.0.1` or `localhost` depending on how the SDK is pointed.
+        "connect-src 'self' http://127.0.0.1:9099 http://localhost:9099"
     ),
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
@@ -154,11 +178,25 @@ def build_cors_kwargs() -> dict:
 ANALYZE_RATE_LIMIT = 10
 ANALYZE_RATE_WINDOW_SECONDS = 60
 
-# Only /analyze is throttled — /health (the smoke/liveness probe) and every
-# other route (the static SPA, /openapi.json) are exempt, matching the
-# plan's STRIDE DoS mitigation exactly (cost-DoS is specific to the paid
-# Claude call behind /analyze).
-THROTTLED_PATHS = frozenset({"/analyze"})
+# Every path that can trigger a paid Claude call must be throttled here —
+# `/analyze` (exact) and the re-run path, which is PARAMETERIZED
+# (`/api/photos/{id}/rerun`). An exact-match frozenset would silently never
+# throttle the latter (a real bug class, not a hypothetical one — this is
+# exactly the gap plan.md's "Spend control" section calls out by name), so
+# matching is a small predicate rather than set membership. `/health` (the
+# smoke/liveness probe) and every other route (the static SPA,
+# `/openapi.json`) stay exempt, matching the plan's STRIDE DoS mitigation
+# (cost-DoS is specific to paths that can trigger a paid Claude call).
+_RERUN_PATH_PATTERN = re.compile(r"^/api/photos/[^/]+/rerun$")
+
+
+def _is_throttled_path(path: str) -> bool:
+    """Return whether `path` is subject to the Tier-1 IP-keyed throttle.
+
+    Exact match for `/analyze`; a regex for the re-run path since its
+    `{photo_id}` segment can't be matched by a static frozenset.
+    """
+    return path == "/analyze" or bool(_RERUN_PATH_PATTERN.match(path))
 
 
 class _InProcessRateLimiter:
@@ -236,21 +274,20 @@ def _client_ip(request: Request) -> str:
 
 
 class EdgeThrottleMiddleware(BaseHTTPMiddleware):
-    """Tier-1, pre-handler, IP-keyed throttle scoped to `/analyze` only.
+    """Tier-1, pre-handler, IP-keyed throttle scoped to `/analyze` and the
+    parameterized re-run path (see `_is_throttled_path`).
 
     This is the STRIDE Denial-of-Service mitigation for the cost-DoS vector
-    named in the plan: an unauthenticated flood against the paid Claude call
-    behind `/analyze`. `/health` and every other route never reach the
-    limiter at all.
+    named in the plan: an unauthenticated flood against a paid Claude call.
+    `/health` and every other route never reach the limiter at all.
     """
 
-    def __init__(self, app, limiter: _InProcessRateLimiter, throttled_paths: frozenset[str]):
+    def __init__(self, app, limiter: _InProcessRateLimiter):
         super().__init__(app)
         self._limiter = limiter
-        self._throttled_paths = throttled_paths
 
     async def dispatch(self, request: Request, call_next):
-        if request.url.path not in self._throttled_paths:
+        if not _is_throttled_path(request.url.path):
             return await call_next(request)
 
         client_ip = _client_ip(request)
@@ -271,6 +308,60 @@ class EdgeThrottleMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+# --- 5. Tier-2 per-user throttle — a dependency, not middleware -----------
+
+# Deliberately looser than Tier-1 (10/min/IP): this bucket is keyed on a
+# single authenticated uid rather than a whole IP (which may front many
+# users), so a tighter-than-Tier-1 number would punish one legitimate user's
+# normal back-to-back requests before an anonymous flood even reaches
+# Tier-1's limit. No number is pinned in plan.md's Spend control section for
+# this layer — the durable bill ceiling is the daily cap (Layer 3), so this
+# throttle's job is burst-shaping, not the bill ceiling.
+USER_QUOTA_LIMIT = 20
+USER_QUOTA_WINDOW_SECONDS = 60
+
+# A second, independent limiter instance — same class as Tier-1, keyed on
+# uid instead of client IP. Reuses `_InProcessRateLimiter` for the same
+# reason already recorded for Tier-1: one process, no load balancer, so an
+# in-process counter is exact rather than the "silently fails open behind a
+# load balancer" trap `api-edge-conventions` warns against.
+user_quota_limiter = _InProcessRateLimiter(
+    limit=USER_QUOTA_LIMIT, window_seconds=USER_QUOTA_WINDOW_SECONDS
+)
+
+
+async def require_user_quota(claims: Claims = Depends(require_auth)) -> Claims:
+    """FastAPI dependency: the Tier-2 per-uid throttle. Declared
+    `Depends(require_auth)` so the principal it keys on always exists by the
+    time this runs — see the module docstring for why that ordering is not
+    optional.
+
+    Raises `HTTPException(429)` when the caller's uid has exceeded its
+    window — routed through the existing generic `StarletteHTTPException`
+    handler in `app/errors.py`, so it never bypasses the one envelope shape.
+    (That generic handler does not forward `HTTPException.headers`, so
+    unlike Tier-1's `EdgeThrottleMiddleware` this path does not carry a
+    `Retry-After` header — an accepted, minor gap: AC7 only requires
+    per-principal bucket independence, not header parity with Tier-1.)
+
+    Returns the same `Claims` it received, so a route can chain
+    `Depends(require_user_quota)` in place of `Depends(require_auth)` and
+    still receive the principal.
+    """
+    allowed, _retry_after_seconds = user_quota_limiter.check(claims.uid)
+    if not allowed:
+        log.warning(
+            "per-user rate limit exceeded",
+            operation="auth.rate_limit",
+            user_id=claims.uid,
+        )
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests. Please slow down and try again shortly.",
+        )
+    return claims
+
+
 def register_middleware(app: FastAPI) -> None:
     """Register the middleware stack in the correct order.
 
@@ -279,9 +370,7 @@ def register_middleware(app: FastAPI) -> None:
     innermost-first to produce the outer-to-inner execution order documented
     in this module's docstring.
     """
-    app.add_middleware(
-        EdgeThrottleMiddleware, limiter=analyze_rate_limiter, throttled_paths=THROTTLED_PATHS
-    )
+    app.add_middleware(EdgeThrottleMiddleware, limiter=analyze_rate_limiter)
     app.add_middleware(CORSMiddleware, **build_cors_kwargs())
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(RequestContextMiddleware)

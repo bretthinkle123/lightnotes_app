@@ -14,9 +14,18 @@ T8 adds the bundled-sample-serving contract (AC9): the three sample JPEGs
 decodable images — a corrupt or non-JPEG "sample" would make AC9's frontend
 routing claim (real analyzer, not a mock) vacuous even though it would still
 serve *some* 200 response.
+
+T10 adds the auth-shell contract (AC36): the vendored Firebase compat SDK
+is served/checksummed the same way React is; the `app.js:1190` "No account,
+no upload" copy is replaced; every backend call attaches
+`Authorization: Bearer`; and the ported SCREEN-1/2/3 + the generative
+aperture-lens background are NOT regressed by the new auth wiring (the
+design-spec's non-regressable list, `.pipeline/design-spec.md` §6).
 """
 
+import hashlib
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -27,6 +36,14 @@ from app.main import app
 client = TestClient(app)
 
 SAMPLE_FILENAMES = ["portrait.jpg", "scenic.jpg", "landscape.jpg"]
+
+VENDOR_DIR = Path(__file__).resolve().parents[2] / "app" / "static" / "vendor"
+VENDORED_JS_FILENAMES = [
+    "react.production.min.js",
+    "react-dom.production.min.js",
+    "firebase-app-compat.js",
+    "firebase-auth-compat.js",
+]
 
 
 def test_root_serves_the_real_ported_shell_not_the_placeholder():
@@ -114,3 +131,271 @@ def test_sample_photo_is_a_genuinely_decodable_jpeg(filename):
     assert image.format == "JPEG"
     assert image.width > 0
     assert image.height > 0
+
+
+# ---------------------------------------------------------------------------
+# T10 — auth shell (AC36)
+# ---------------------------------------------------------------------------
+
+
+def test_root_references_the_vendored_firebase_scripts():
+    """GET / loads the two new vendored Firebase compat scripts, same-origin,
+    same as the existing React script tags — no CDN origin is introduced
+    (the CSP's `script-src 'self'` must keep holding)."""
+    response = client.get("/")
+
+    assert "/static/vendor/firebase-app-compat.js" in response.text
+    assert "/static/vendor/firebase-auth-compat.js" in response.text
+
+
+def test_vendored_firebase_app_compat_is_served_with_a_javascript_content_type():
+    """The vendored firebase-app-compat.js loads with a JS content-type and
+    is the real Firebase compat build (exposes `initializeApp`)."""
+    response = client.get("/static/vendor/firebase-app-compat.js")
+
+    assert response.status_code == 200
+    assert "javascript" in response.headers["content-type"]
+    assert "initializeApp" in response.text
+
+
+def test_vendored_firebase_auth_compat_is_served_with_a_javascript_content_type():
+    """The vendored firebase-auth-compat.js loads with a JS content-type and
+    exposes the specific auth surface app.js depends on: emulator wiring,
+    the Google provider, and popup sign-in."""
+    response = client.get("/static/vendor/firebase-auth-compat.js")
+
+    assert response.status_code == 200
+    assert "javascript" in response.headers["content-type"]
+    assert "useEmulator" in response.text
+    assert "GoogleAuthProvider" in response.text
+    assert "signInWithPopup" in response.text
+
+
+@pytest.mark.parametrize("filename", VENDORED_JS_FILENAMES)
+def test_vendored_js_matches_its_sha256_sidecar(filename):
+    """Every vendored script (React AND the new Firebase compat builds)
+    ships a `.sha256` sidecar per the established vendoring pattern
+    (plan.md 'matching the existing vendored-React pattern exactly') — this
+    proves the sidecar actually matches the shipped bytes, not just that
+    both files happen to exist."""
+    js_path = VENDOR_DIR / filename
+    sidecar_path = VENDOR_DIR / f"{filename}.sha256"
+
+    actual_digest = hashlib.sha256(js_path.read_bytes()).hexdigest()
+    recorded_digest = sidecar_path.read_text().split()[0]
+
+    assert actual_digest == recorded_digest
+
+
+def test_no_account_no_upload_copy_is_replaced():
+    """AC36: the old 'No account, no upload' promise is now false (accounts
+    exist and every analysis is saved to the caller's history) and must not
+    remain anywhere in the served app.js."""
+    response = client.get("/static/app.js")
+
+    assert "No account, no upload" not in response.text
+    assert "Saved privately to your own history" in response.text
+
+
+def test_every_backend_fetch_goes_through_the_bearer_token_facade():
+    """AC36: every `/analyze` + `/api/*` fetch attaches
+    `Authorization: Bearer`. Structural check: a single `authorizedFetch()`
+    facade attaches the header (code-standards — cross-cutting concerns
+    through one facade, not inlined per call site), `/analyze` is called
+    through it (not a bare `fetch('/analyze'`), and no other bare
+    `fetch('/analyze'` call site exists that would bypass the facade."""
+    body = client.get("/static/app.js").text
+
+    assert "function authorizedFetch(" in body
+    assert "Authorization: Bearer " in body or "'Authorization': 'Bearer '" in body or '"Authorization"' in body
+    assert "Authorization" in body and "Bearer" in body
+    assert "authorizedFetch('/analyze'" in body
+    assert "fetch('/analyze'" not in body  # only reachable via authorizedFetch, not a bare fetch
+
+
+def test_view_machine_and_signin_screen_are_present():
+    """AC36: the new top-level `view` machine (loading|signin|home|history|
+    detail|account) and SCREEN-A (Sign in) are wired up — the decorative
+    nav pill becomes a functional sign-in/sign-out control."""
+    body = client.get("/static/app.js").text
+
+    assert "view: 'loading'" in body
+    assert "renderSignIn" in body
+    assert "signInWithPopup" in body
+    assert "onAuthStateChanged" in body
+    assert "Continue with Google" in body
+    assert "make auth" in body  # the emulator-down failure message
+
+
+def test_nav_sign_in_pill_is_a_real_functional_control():
+    """The design's nav 'Sign in' pill was explicitly decorative (no
+    handlers, design-spec.md §1/§2). T10 makes it functional: a real
+    <button> wired to signIn/signOut, not a plain <span>."""
+    body = client.get("/static/app.js").text
+
+    assert "this.signIn" in body
+    assert "this.signOut" in body
+    assert "pillAction" in body
+
+
+# ---------------------------------------------------------------------------
+# T11 — history / detail / account (AC36)
+# ---------------------------------------------------------------------------
+
+
+def test_screen_b_history_is_wired_to_the_real_photos_api():
+    """AC36: SCREEN-B (photo history) fetches `GET /api/photos` through the
+    bearer-token facade, drives "Load more" off the keyset cursor
+    (AC17), and shows plan.md's exact empty-state copy."""
+    body = client.get("/static/app.js").text
+
+    assert "renderHistory" in body
+    assert "'/api/photos'" in body
+    assert "authorizedFetch(url)" in body
+    assert "loadMorePhotos" in body
+    assert "next_cursor" in body
+    assert "No photos yet — analyze your first RAW." in body
+
+
+def test_screen_c_detail_reuses_the_letter_card_and_supports_rerun_and_delete():
+    """AC36: SCREEN-C fetches `GET /api/photos/{id}`, reuses the SAME
+    `renderLetter` (CMP-13) SCREEN-3 uses (not a duplicate implementation),
+    reuses CMP-12's vibe-tab visuals for a latest/prior switcher, and wires
+    both "Re-run analysis" (`POST .../rerun`) and delete-photo
+    (`DELETE /api/photos/{id}` — plan.md places delete-photo on SCREEN-C,
+    not SCREEN-D)."""
+    body = client.get("/static/app.js").text
+
+    assert "renderDetail" in body
+    assert "authorizedFetch('/api/photos/' + photoId)" in body
+    assert "renderVersionSwitcher" in body
+    assert "renderLetter(version.analysis" in body  # same function SCREEN-3 uses, not a copy
+    assert "authorizedFetch('/api/photos/' + photo.id + '/rerun'" in body
+    assert "authorizedFetch('/api/photos/' + photo.id, { method: 'DELETE' })" in body
+    assert "Re-run analysis" in body
+    assert "Delete this photo" in body
+
+
+def test_rerun_failure_preserves_the_prior_letter_on_screen():
+    """AC19, made visible in the UI (AC36): a failed re-run must not
+    unmount/replace the letter card — only an error line changes. Structural
+    proxy: the failure branch sets `detailRerunError` without ever setting
+    `detailPhoto`/`detailError` to a value that would blank the card, and
+    the letter card's JSX is not conditioned on the rerun error/busy state."""
+    body = client.get("/static/app.js").text
+
+    assert "detailRerunError" in body
+    assert "detailRerunBusy" in body
+    # The letter <div key: 'card' ...> render call must not be gated behind
+    # a rerun-busy/rerun-error check — i.e. it isn't wrapped in a ternary on
+    # those fields anywhere in the file.
+    assert "detailRerunBusy ? null : h('div', { key: 'card'" not in body
+    assert "detailRerunError ? null : h('div', { key: 'card'" not in body
+
+
+def test_screen_d_account_shows_cap_and_storage_note_and_gated_delete():
+    """AC36: SCREEN-D shows an honest note about the shared daily Claude cap
+    and that data lives in `var/` (plan.md), and gates delete-my-account on
+    the EXACT typed confirmation string the backend schema requires
+    (`DeleteConfirm.confirm`, T7/T8) — checked client-side too, not just
+    left to the server to reject."""
+    body = client.get("/static/app.js").text
+
+    assert "renderAccount" in body
+    assert "daily Claude budget" in body
+    assert "var/" in body
+    assert "DELETE MY ACCOUNT" in body
+    assert "accountConfirmText" in body
+    assert "authorizedFetch('/api/account'" in body
+
+
+def test_nav_history_and_account_links_are_functional_when_authenticated():
+    """AC36: once authenticated, nav gains real History/Account controls
+    (plan.md's Frontend section: "authenticated links (History, Account,
+    Sign out)") wired to the view machine, not the design's decorative
+    pre-auth links."""
+    body = client.get("/static/app.js").text
+
+    assert "this.openHistory" in body
+    assert "this.openAccount" in body
+    assert "'History'" in body
+    assert "'Account'" in body
+
+
+def test_authorized_image_component_exists_for_the_private_photo_endpoints():
+    """A plain `<img src>` cannot attach `Authorization: Bearer`, so the
+    thumbnail/stored-image views must go through a component that fetches
+    the bytes via the token facade and renders an object URL — not a bare
+    `<img src="/api/photos/...">` that would silently 401 in a real browser."""
+    body = client.get("/static/app.js").text
+
+    assert "class AuthorizedImage" in body
+    assert "createObjectURL" in body
+    assert "revokeObjectURL" in body
+    assert 'img", { src: \'/api/photos/' not in body  # never a bare, unauthenticated <img src>
+
+
+def test_authorized_image_handles_undecodable_bytes_and_skips_raw_originals():
+    """AuthorizedImage must survive two RAW-history failure modes:
+
+    (a) A fetch that succeeds but returns bytes the browser can't render as
+        an image (a NEF/CR3/ARW/DNG original, or a corrupt JPEG) currently
+        has NO fallback — the `<img>` shows a broken glyph. An `onError`
+        handler must flip it to the existing THUMB_PLACEHOLDER 'failed'
+        state.
+    (b) For a non-browser-renderable extension the component must skip the
+        blob fetch ENTIRELY and render the placeholder immediately —
+        otherwise every thumbnail downloads the full multi-MB original just
+        to fail to render it. Both call sites pass the photo's `extension`
+        so the component can consult a RAW-extension skip list."""
+    body = client.get("/static/app.js").text
+
+    # (a) the <img> carries an onError -> placeholder fallback.
+    assert "onError" in body
+    # (b) a RAW-extension skip list is defined and consulted.
+    assert "NON_RENDERABLE_EXTENSIONS" in body
+    # both AuthorizedImage call sites (history thumbnail + detail image) pass
+    # the photo's extension so the skip decision can be made.
+    assert body.count("extension: photo.extension") >= 2
+
+
+def test_analyze_success_invalidates_the_history_cache():
+    """A photo analyzed AFTER History's first load must show up the next time
+    History opens. The history list is cached (`photosLoaded`) and previously
+    only reset on sign-out, so `_advanceToResults` (the shared analyze-success
+    tail) must mark the cache stale (`photosLoaded: false`) so `openHistory`
+    refetches. Pins the invalidation onto the analyze-success setState
+    specifically — not the sign-out reset that already carries the flag."""
+    body = client.get("/static/app.js").text
+
+    assert "result: analysisResult, photosLoaded: false" in body
+
+
+def test_no_bare_fetch_call_bypasses_the_bearer_token_facade_for_api_routes():
+    """Structural check mirroring T10's `/analyze` version: no `/api/*` call
+    site uses a bare `fetch(` instead of `authorizedFetch(` — the facade is
+    the ONLY path to this app's own backend from the frontend."""
+    body = client.get("/static/app.js").text
+
+    for bare_call in ("fetch('/api/photos'", "fetch('/api/photos/'", "fetch('/api/account'"):
+        assert bare_call not in body, f"found a bare {bare_call} call bypassing authorizedFetch()"
+
+
+def test_screen_1_2_3_and_the_generative_background_are_not_regressed():
+    """Non-regression check against `.pipeline/design-spec.md` §6's
+    'must be preserved 1:1' list: the generative aperture-lens background
+    contract (lens placement, blade geometry, parallax, drift, re-aperture,
+    grain) and the idle/analyzing/done/error analyze state machine must
+    still be intact after the T10 auth-shell wiring lands alongside them."""
+    body = client.get("/static/app.js").text
+
+    # Background — non-regressable per design-spec.md §6.
+    for marker in ("bgCfg", "bladeT", "fireIris", "kfDrift", "kfGrain", "irisReg", "this.offset"):
+        assert marker in body, f"background marker {marker!r} missing — background may have regressed"
+
+    # SCREEN-1/2/3 — the pre-existing analyze state machine, untouched by the new view machine.
+    for marker in ("renderHomeAndAnalyzing", "renderResults", "renderLetter", "recipeText", "STATUS.length"):
+        assert marker in body, f"SCREEN-1/2/3 marker {marker!r} missing — analyze flow may have regressed"
+
+    for stage_value in ("stage: 'idle'", "'analyzing'", "'done'", "'error'"):
+        assert stage_value in body

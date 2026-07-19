@@ -37,6 +37,13 @@ button:focus-visible,[tabindex]:focus-visible{outline:2px solid #1f1e1c;outline-
 <div id="root"></div>
 <script src="/static/vendor/react.production.min.js"></script>
 <script src="/static/vendor/react-dom.production.min.js"></script>
+<!-- T10: vendored Firebase Auth (compat build) — same-origin, same pattern
+     as React above (no CDN, so CSP's script-src can stay 'self'). Runs
+     entirely against a local emulator (app.js wires connectAuthEmulator's
+     compat equivalent); the config it loads with is a public placeholder,
+     never a real credential (see app.js's Auth section for why). -->
+<script src="/static/vendor/firebase-app-compat.js"></script>
+<script src="/static/vendor/firebase-auth-compat.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
