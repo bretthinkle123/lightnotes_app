@@ -105,7 +105,17 @@ SECURITY_HEADERS = {
         "default-src 'self'; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com; "
-        "script-src 'self'; "
+        # script-src / frame-src carry the Firebase sign-in helper (option A,
+        # operator-approved 2026-07-19). firebase-auth-compat's
+        # `signInWithPopup` loads Google's gapi client from
+        # https://apis.google.com and opens iframes to both the auth emulator
+        # (127.0.0.1:9099 / localhost:9099) and the gapi origin to run the
+        # popup handshake. Emulator accounts stay entirely local — only this
+        # one helper script is fetched over the internet, so sign-in (and
+        # only sign-in) needs connectivity for it. Both are pinned literally
+        # by constant-independent tests in tests/integration/test_health.py.
+        "script-src 'self' https://apis.google.com; "
+        "frame-src 'self' http://127.0.0.1:9099 http://localhost:9099 https://apis.google.com; "
         # `blob:` is load-bearing, not decorative: the frontend's
         # AuthorizedImage renders every private photo (history thumbnails +
         # the detail image) through URL.createObjectURL() — a `blob:` URL —

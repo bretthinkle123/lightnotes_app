@@ -79,6 +79,13 @@ def test_readme_documents_run_path_and_byo_key():
         )
 
     assert "make auth" in readme
+    # The backend only accepts emulator-issued tokens with this env var set —
+    # a fresh clone that skips it hits 401s on every signed-in request, so the
+    # documented start sequence must pin it literally (live-session finding #2).
+    assert "export FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099" in readme
+    # The "entirely offline" claim is amended: sign-in loads one Google helper
+    # script, so the docs must be honest that sign-in needs internet.
+    assert "sign-in" in readme.lower() and "internet" in readme.lower()
     assert "bring your own" in readme.lower()
     assert "daily cap" in readme.lower()
     assert "consumes its share of the daily cap" in readme or "failed" in readme.lower()

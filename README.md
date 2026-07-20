@@ -45,16 +45,24 @@ The whole clone-and-run path is **one extra step** beyond the app itself — sta
 local Firebase Auth emulator so sign-in and every protected route work:
 
 ```bash
-# Terminal 1 — the local auth emulator (accounts, entirely offline, zero cost)
+# Terminal 1 — the local auth emulator (accounts + photos stay local, zero cost)
 make auth
 
 # Terminal 2 — the app
+export FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099   # required: the backend only trusts emulator-issued tokens when this is set — without it every signed-in request 401s
 .venv/bin/python -m uvicorn app.main:app --port 8000
 ```
 
 (`make auth` pins an exact `firebase-tools` version — see `Makefile` — so this stays
 reproducible for a stranger cloning the repo months from now, not whatever `npx` happens
 to resolve on the day they run it.)
+
+**Not *entirely* offline — one exception.** Your accounts and photos stay local (the
+emulator holds accounts; photos and history live in `var/`, never uploaded anywhere). The
+one thing that reaches the internet is the **sign-in popup**: `signInWithPopup` loads a
+single Google helper script (`gapi`, from `https://apis.google.com`) to drive the popup, so
+**sign-in itself needs an internet connection**. Nothing about your photos or analysis
+leaves your device — only that one sign-in helper is fetched.
 
 The app is served at `http://localhost:8000/` (the static UI) with the API at
 `POST /analyze`, `GET/POST/DELETE /api/photos*`, `DELETE /api/account`, and `GET /health`.
@@ -104,9 +112,13 @@ on localhost. Decisions recorded here so future revisits are cheap.
   applied to photos or results.
 - **Photo storage:** local filesystem (gitignored working directory, `var/photos/`), also
   unencrypted, reset the same way (delete `var/`).
-- **Auth:** Firebase Auth **emulator**, run locally as part of the simulation — free,
-  offline, no billed Firebase project. Accounts and per-user isolation are simulated, not
-  operated as a real identity service.
+- **Auth:** Firebase Auth **emulator**, run locally as part of the simulation — free, no
+  billed Firebase project. Accounts (and their per-user isolation) are simulated locally,
+  not operated as a real identity service. *One caveat on "offline":* the emulator itself
+  and all account data are local, but the browser sign-in popup loads one Google helper
+  script (`gapi` from `https://apis.google.com`), so the sign-in step needs internet — see
+  *Run locally* above. The backend also requires `FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099`
+  to trust emulator-issued tokens.
 - **Claude API key:** never committed, logged, or exposed to the browser — read only from
   the environment via `app/config/secrets.py`. **Clone this repo? Bring your own key.**
 - **Cost controls:** Claude calls are rate limited per IP and per user, plus a hard

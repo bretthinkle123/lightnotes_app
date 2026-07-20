@@ -122,6 +122,56 @@ def test_csp_img_src_literally_allows_self_data_and_blob():
     assert "blob:" in sources
 
 
+def test_csp_script_src_literally_allows_self_and_apis_google():
+    """The served `script-src` must literally permit exactly `'self'` and
+    `https://apis.google.com` — the Firebase sign-in helper (option A):
+    firebase-auth-compat's `signInWithPopup` loads Google's gapi client from
+    apis.google.com. `'self'` alone would block it and sign-in would fail.
+
+    Asserts the LITERAL sources parsed out of the served header on a real
+    response (mirrors the img-src test above) — deliberately NOT a comparison
+    against the SECURITY_HEADERS constant, so this can't self-ratify a wrong
+    value. Exact-set assertion: no unexpected origin may creep in either."""
+    response = client.get("/health")
+
+    csp = response.headers["Content-Security-Policy"]
+    script_src_directive = next(
+        directive.strip()
+        for directive in csp.split(";")
+        if directive.strip().startswith("script-src")
+    )
+    sources = script_src_directive.split()[1:]  # drop the "script-src" name itself
+
+    assert set(sources) == {"'self'", "https://apis.google.com"}
+
+
+def test_csp_frame_src_literally_allows_self_emulator_and_apis_google():
+    """The served `frame-src` must literally permit exactly `'self'`, both
+    loopback spellings of the auth emulator (`http://127.0.0.1:9099` and
+    `http://localhost:9099`), and `https://apis.google.com` — the origins
+    `signInWithPopup` opens iframes to during the popup handshake (option A).
+    Both loopback spellings are listed because CSP matches origins exactly.
+
+    Parsed from the served header, constant-independent, exact-set — same
+    shape as the script-src and img-src tests above."""
+    response = client.get("/health")
+
+    csp = response.headers["Content-Security-Policy"]
+    frame_src_directive = next(
+        directive.strip()
+        for directive in csp.split(";")
+        if directive.strip().startswith("frame-src")
+    )
+    sources = frame_src_directive.split()[1:]  # drop the "frame-src" name itself
+
+    assert set(sources) == {
+        "'self'",
+        "http://127.0.0.1:9099",
+        "http://localhost:9099",
+        "https://apis.google.com",
+    }
+
+
 def test_security_headers_present_on_error_response():
     """Security headers are also set on error responses (a 404 here) — the
     headers middleware wraps the error envelope, not just success paths."""
