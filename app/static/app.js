@@ -330,6 +330,13 @@
 
   var STATUS = ['Opening {file}…', 'Reading the histogram…', 'Measuring white balance…', 'Checking noise at 100%…', 'Tracing edges & detail…', 'Writing your note…'];
 
+  // Finding #3 — the minimum time the analyzing spinner shows before results
+  // may replace it (~2 STATUS steps at 750ms), so a fast response doesn't
+  // flash past the animation. This is a floor, never a wait: results appear as
+  // soon as BOTH the response has arrived AND this has elapsed. It is enforced
+  // by a one-shot timer, independent of the status ticker (see runAnalysis).
+  var MIN_ANALYZE_ANIMATION_MS = 1400;
+
   var SIGNOFFS = [
     'Happy developing, — L.',
     'Stay sharp, — L.',
@@ -537,6 +544,44 @@
   var auth = firebase.auth();
   auth.useEmulator(AUTH_EMULATOR_URL, { disableWarnings: true });
 
+  // Fetch timeouts (finding #4 — a real browser session hung forever with an
+  // EMPTY console against a dead-but-accepting port, a WSL relay that ACKs the
+  // connection but never answers). A generous ceiling for /analyze (Claude
+  // alone can take ~60s) and a shorter one for the small JSON /api/* calls.
+  var ANALYZE_FETCH_TIMEOUT_MS = 120000;
+  var API_FETCH_TIMEOUT_MS = 30000;
+  // The single user-facing message for any aborted/timed-out backend call —
+  // shown through the SAME inline error UI every fetch failure already uses
+  // (the analyze 'error' stage; each /api/* screen's own error line).
+  var SERVER_NOT_RESPONDING_MESSAGE = 'The server isn’t responding. Please try again in a moment.';
+
+  /** Wraps `fetch` with an AbortController deadline so a request against a
+      dead-but-accepting socket can never hang forever (finding #4). On the
+      deadline the request is aborted and the promise rejects with a tagged
+      (`isTimeout`) Error carrying SERVER_NOT_RESPONDING_MESSAGE, which every
+      caller's existing `.catch` surfaces as inline error text. Degrades to a
+      plain `fetch` where `AbortController` is unavailable (never worse than
+      today's behavior). */
+  function fetchWithTimeout(url, options, timeoutMs) {
+    if (typeof AbortController === 'undefined') return fetch(url, options);
+    var controller = new AbortController();
+    var requestOptions = Object.assign({}, options, { signal: controller.signal });
+    var timedOut = false;
+    var timer = setTimeout(function () { timedOut = true; controller.abort(); }, timeoutMs);
+    return fetch(url, requestOptions).then(
+      function (response) { clearTimeout(timer); return response; },
+      function (error) {
+        clearTimeout(timer);
+        if (timedOut || (error && error.name === 'AbortError')) {
+          var timeoutError = new Error(SERVER_NOT_RESPONDING_MESSAGE);
+          timeoutError.isTimeout = true;
+          throw timeoutError;
+        }
+        throw error;
+      }
+    );
+  }
+
   /**
    * The single fetch wrapper every call to this app's own backend goes
    * through (`/analyze` here; `/api/*` in T11) — attaches
@@ -546,14 +591,17 @@
    * signed in; every caller only runs from a `view`/`stage` that already
    * requires an authenticated user, so that should be unreachable in
    * practice, not a normal error path.
+   *
+   * `timeoutMs` (finding #4) defaults to the short API deadline; the analyze
+   * call passes ANALYZE_FETCH_TIMEOUT_MS for its much longer budget.
    */
-  function authorizedFetch(url, options) {
+  function authorizedFetch(url, options, timeoutMs) {
     var user = auth.currentUser;
     if (!user) return Promise.reject(new Error('Not signed in.'));
     return user.getIdToken().then(function (idToken) {
       var requestOptions = Object.assign({}, options);
       requestOptions.headers = Object.assign({}, options && options.headers, { Authorization: 'Bearer ' + idToken });
-      return fetch(url, requestOptions);
+      return fetchWithTimeout(url, requestOptions, timeoutMs || API_FETCH_TIMEOUT_MS);
     });
   }
 
@@ -1100,6 +1148,7 @@
       this._timers.forEach(clearTimeout);
       clearTimeout(this._copyTimer);
       clearInterval(this._statusTicker);
+      this._clearAnalyzePending(); // finding #3 — drop the completion-gate timer
     }
 
     /** The currently-picked sample record, or null when no sample was picked
@@ -1192,13 +1241,18 @@
         stage: 'analyzing', step: 0, vibe: 'natural', openMenu: null,
         errorMessage: null, pendingFileName: file.name || 'your photo'
       });
+      // Finding #3 — arm the two-condition completion gate (response arrived
+      // AND minimum animation elapsed), resolved event-driven from either the
+      // fetch settling or a one-shot timer, never from the status ticker.
+      this._beginAnalyzePending();
       var formData = new FormData();
       formData.append('file', file, file.name || 'upload');
       formData.append('focal', shotContext.focal);
       formData.append('light', shotContext.light);
       // T10 (AC36): every call to this app's own backend attaches
       // `Authorization: Bearer` through the one authorizedFetch() facade.
-      authorizedFetch('/analyze', { method: 'POST', body: formData })
+      // Finding #4: the analyze call carries the generous 120s deadline.
+      authorizedFetch('/analyze', { method: 'POST', body: formData }, ANALYZE_FETCH_TIMEOUT_MS)
         .then((response) => response.json().catch(function () { return {}; }).then((body) => {
           if (!response.ok) {
             var backendError = new Error((body && body.error && body.error.message) || 'Something went wrong. Please try again.');
@@ -1207,36 +1261,99 @@
           }
           return body;
         }))
-        .then((analysisResult) => this._advanceToResults(analysisResult))
+        .then((analysisResult) => {
+          // Store the arrived result and try to finalize; the gate holds it
+          // until the minimum animation has elapsed too (finding #3). Never
+          // calls _advanceToResults directly — the gate owns the handoff.
+          if (this._analyzePending) {
+            this._analyzePending.result = analysisResult;
+            this._tryFinalizeAnalysis();
+          }
+        })
         .catch((error) => {
-          var message = (error && error.isAnalysisError)
-            ? error.message
-            : 'Couldn’t reach the analyzer. Check your connection and try again.';
+          this._clearAnalyzePending();
+          var message;
+          if (error && error.isAnalysisError) {
+            message = error.message;             // the backend's own safe envelope text
+          } else if (error && error.isTimeout) {
+            message = error.message;             // finding #4 — "server isn’t responding"
+          } else {
+            message = 'Couldn’t reach the analyzer. Check your connection and try again.';
+          }
           this.setState({ stage: 'error', errorMessage: message });
         });
     };
 
-    /** Sample-pick flow (T8, AC9): fetches the bundled sample JPEG as a Blob
-        and runs it through the EXACT SAME runAnalysis() a real upload
-        takes — no separate mock path, so samples exercise the real
-        analyzer end to end, not canned data. */
-    analyze = (styleKey) => {
+    /** Finding #3 — start the completion gate for one analyze run: clear any
+        prior pending state and arm the minimum-animation timer. */
+    _beginAnalyzePending() {
+      this._clearAnalyzePending();
+      var pending = { result: null, minReached: false };
+      this._analyzePending = pending;
+      // A one-shot MACROTASK timer (NOT the status-ticker setState) marks the
+      // minimum-animation condition and re-checks the gate — so completion can
+      // never be stranded by a throttled/stopped ticker, and results still
+      // don't flash past a fast response.
+      this._minAnimationTimer = setTimeout(() => {
+        if (this._analyzePending === pending) {
+          pending.minReached = true;
+          this._tryFinalizeAnalysis();
+        }
+      }, MIN_ANALYZE_ANIMATION_MS);
+    }
+
+    /** Finding #3 — advance to results only once BOTH conditions hold: the
+        response has arrived AND the minimum animation has elapsed. Idempotent;
+        safe to call from either trigger; a no-op if the run was already
+        finalized/cleared or is no longer 'analyzing' (e.g. an error). No
+        dependence on any visibility/focus event. */
+    _tryFinalizeAnalysis() {
+      var pending = this._analyzePending;
+      if (!pending || pending.result === null || !pending.minReached) return;
+      if (this.state.stage !== 'analyzing') return;
+      var result = pending.result;
+      this._clearAnalyzePending();
+      this._advanceToResults(result);
+    }
+
+    /** Finding #3 — tear down the completion gate (pending result + the
+        minimum-animation timer). Called on finalize, error, reset, and unmount
+        so no stale timer fires into an unmounted or reset component. */
+    _clearAnalyzePending() {
+      this._analyzePending = null;
+      clearTimeout(this._minAnimationTimer);
+    }
+
+    /** Sample SELECTION (live-session finding #5 — a mere selection must never
+        spend money): picking a type/sample from the chooser ONLY marks it
+        selected — sets `sampleKey` plus the sample's own focal/light (its true
+        shot data, so "what is analyzed" == "what is shown" in the results
+        letter) and closes the menu. It does NOT fetch or analyze; the paid run
+        starts only from the explicit "Analyze this sample" affordance
+        (`runSelectedSample`), exactly as a dropped/picked file waits for the
+        user's own action before anything runs. */
+    selectSample = (styleKey) => {
       if (this.state.stage === 'analyzing') return;
       var key = SAMPLES[styleKey] ? styleKey : 'landscape';
       var sample = SAMPLES[key];
-      // Finding #5 — keep "what was analyzed" == "what is shown": picking a
-      // sample OVERRIDES focalKey/lightKey to the sample's own focal/light
-      // (its true shot data), so the same values are BOTH sent to the backend
-      // below AND displayed by resolvedFocalRecord()/resolvedLightRecord() in
-      // the results letter. Previously a leftover explicit dropdown pick would
-      // be displayed while the sample's own focal/light were the ones sent —
-      // a silent mismatch between the analyzed and the shown shot-context.
       this.setState({ sampleKey: key, focalKey: sample.focal, lightKey: sample.light, openMenu: null });
+    };
+
+    /** The explicit run affordance for the CURRENTLY-selected sample
+        (live-session finding #5): fetches the bundled sample JPEG as a Blob and
+        runs it through the EXACT SAME runAnalysis() a real upload takes (AC9 —
+        the real analyzer, not canned data). No paid Claude call can start
+        without this deliberate user action. */
+    runSelectedSample = () => {
+      if (this.state.stage === 'analyzing') return;
+      var key = this.state.sampleKey;
+      if (!key || !SAMPLES[key]) return;
+      var sample = SAMPLES[key];
       fetch(sample.src)
         .then((response) => {
-          // Finding #6 — a missing sample asset returns a 404 HTML page, which
-          // would otherwise be posted as a "photo" and come back as a
-          // confusing "unreadable image" error. Fail honestly instead.
+          // A missing sample asset returns a 404 HTML page, which would
+          // otherwise be posted as a "photo" and come back as a confusing
+          // "unreadable image" error. Fail honestly instead.
           if (!response.ok) throw new Error('sample asset fetch failed: ' + response.status);
           return response.blob();
         })
@@ -1311,6 +1428,7 @@
       // sample pick writes into focalKey/lightKey, see analyze()) into the
       // next real upload. curSample()'s "null for a real upload" invariant
       // depends on sampleKey being cleared here.
+      this._clearAnalyzePending(); // finding #3 — no stale completion-gate timer survives a reset
       this.setState({
         stage: 'idle', copied: false, step: 0, openMenu: null, errorMessage: null,
         dragActive: false, sampleKey: null, focalKey: 'auto', lightKey: 'auto'
@@ -1656,9 +1774,14 @@
     renderSampleDropdown() {
       var open = this.state.openMenu === 'sample';
       var self = this;
+      var selectedSample = this.state.sampleKey ? SAMPLES[this.state.sampleKey] : null;
+      // Finding #5: the chooser button shows the SELECTED type once one is
+      // picked (a visible selected state), and each row only SELECTS — it never
+      // starts an analysis.
+      var buttonLabel = selectedSample ? selectedSample.label : 'Try a sample photo';
       var activateOnKey = function (key) {
         return function (event) {
-          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); self.analyze(key); }
+          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); self.selectSample(key); }
         };
       };
       return h('div', { style: DROPDOWN_WRAP_STYLE },
@@ -1666,13 +1789,22 @@
           return h('button', {
             type: 'button', onClick: function (e) { self.toggleMenu('sample', e); },
             onMouseEnter: onEnter, onMouseLeave: onLeave, style: SAMPLE_BUTTON_STYLE(hovered)
-          }, 'Try a sample photo ', h('span', { key: 'caret', style: SAMPLE_CARET_STYLE }, '▾'));
+          }, buttonLabel + ' ', h('span', { key: 'caret', style: SAMPLE_CARET_STYLE }, '▾'));
         } }),
         open ? h('div', { style: withMotion(SAMPLE_MENU_STYLE, this.state.reducedMotion) },
           Object.keys(SAMPLES).map(function (key) {
+            // Finding #5: selecting a row marks it (selectSample) — it does NOT
+            // run the analysis. A selected row shows the SELECTED style so the
+            // pick is visible in the open menu too.
+            if (key === self.state.sampleKey) {
+              return h('div', { key: key, role: 'menuitem', 'aria-selected': true, style: MENU_ROW_SELECTED_STYLE },
+                h('span', { key: 'label', style: SAMPLE_ROW_LABEL_STYLE }, SAMPLES[key].label),
+                h('span', { key: 'desc', style: SAMPLE_ROW_DESC_STYLE }, SAMPLES[key].desc)
+              );
+            }
             return h(Hoverable, { key: key, render: function (hovered, onEnter, onLeave) {
               return h('div', {
-                onClick: function () { self.analyze(key); }, onKeyDown: activateOnKey(key),
+                onClick: function () { self.selectSample(key); }, onKeyDown: activateOnKey(key),
                 onMouseEnter: onEnter, onMouseLeave: onLeave, tabIndex: 0, role: 'menuitem',
                 style: SAMPLE_ROW_STYLE(hovered)
               },
@@ -1682,6 +1814,26 @@
             } });
           })
         ) : null
+      );
+    }
+
+    /** Finding #5 — the explicit run affordance shown once a sample TYPE is
+        selected: the chosen filename plus an "Analyze this sample" button. The
+        paid analysis starts ONLY from this button, never from the selection
+        above — reuses the SAMPLE_BUTTON_STYLE ink pill (design tokens), the
+        same affordance weight the drop-a-file flow carries. */
+    renderSampleRunAffordance() {
+      var self = this;
+      var sample = this.state.sampleKey ? SAMPLES[this.state.sampleKey] : null;
+      if (!sample) return null;
+      return h('div', { key: 'sample-run', style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 9 } },
+        h('div', { key: 'selected', style: SAMPLE_ROW_DESC_STYLE }, 'Selected: ' + sample.filename),
+        h(Hoverable, { render: function (hovered, onEnter, onLeave) {
+          return h('button', {
+            type: 'button', onClick: self.runSelectedSample,
+            onMouseEnter: onEnter, onMouseLeave: onLeave, style: SAMPLE_BUTTON_STYLE(hovered)
+          }, 'Analyze this sample');
+        } })
       );
     }
 
@@ -1713,6 +1865,9 @@
         h('div', { key: 'shot-details', style: SHOT_DETAILS_ROW_STYLE }, this.renderFocalDropdown(), this.renderLightDropdown()),
         h('div', { key: 'or', style: OR_TEXT_STYLE }, 'or'),
         this.renderSampleDropdown(),
+        // Finding #5: the explicit run button appears only once a sample is
+        // selected — the analysis never auto-runs on a mere type pick.
+        this.renderSampleRunAffordance(),
         h('div', { key: 'format-line', style: FORMAT_LINE_STYLE }, 'NEF · CR3 · ARW · DNG — nothing leaves your device')
       );
     }

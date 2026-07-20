@@ -3,9 +3,14 @@
 ## Overview
 
 LightNotes is a single FastAPI process that serves both the API and the static
-frontend. There is still no cloud infrastructure — the only external network
-integrations are one outbound call per analysis to the Anthropic Claude API and
-calls to a **local** Firebase Auth emulator. As of Feature 2 (accounts + private
+frontend. There is still no cloud infrastructure — the backend's own outbound
+network integrations are one call per analysis to the Anthropic Claude API and
+calls to a **local** Firebase Auth emulator. The one exception to "everything
+stays local" is browser-side, not backend: signing in loads Google's `gapi`
+helper script from `https://apis.google.com` to drive Firebase's
+`signInWithPopup` flow, so sign-in itself needs internet even though accounts,
+photos, and history all stay local (see External integrations below). As of
+Feature 2 (accounts + private
 photo history) the app is no longer stateless: every protected route requires a
 verified Firebase identity, and a successful `/analyze` (or re-run) persists a
 blob on the local filesystem plus `photos`/`results` rows in a local SQLite
@@ -203,12 +208,23 @@ sequenceDiagram
   one structured-output call per `/analyze` or rerun request, bounded by an explicit
   timeout (~60s for `/analyze`, 30s for rerun).
 - **Firebase Auth emulator** (`127.0.0.1:9099`, `firebase.json`, project
-  `demo-lightnotes`) — the only auth integration; loopback-only, no billed Firebase
-  project, no real Google network call. `app/auth/firebase.py` is the sole
-  `firebase_admin` importer; the frontend's vendored Firebase compat JS is pointed at
-  the same emulator via `auth.useEmulator(...)`.
+  `demo-lightnotes`) — the backend-side auth integration; loopback-only, no billed
+  Firebase project, no backend-initiated Google network call. `app/auth/firebase.py`
+  is the sole `firebase_admin` importer; the frontend's vendored Firebase compat JS
+  is pointed at the same emulator via `auth.useEmulator(...)`.
+- **Google `gapi` helper script** (`https://apis.google.com`, browser-side only) —
+  Firebase's `signInWithPopup` loads this script to drive the sign-in popup/iframe
+  handshake; `app/middleware.py`'s CSP allowlists it explicitly
+  (`script-src`/`frame-src`, plus the emulator origins for the popup's own iframe).
+  This is the one point where the app is not "entirely offline": sign-in needs
+  internet even though accounts, photos, and history all stay local once signed in
+  (see the root `README.md`'s "Run locally" and "Auth" notes). Assessed and
+  formalized in `.pipeline/security-report.md` (branch `fix/feature-2-live-findings`)
+  as within the already-modeled Firebase Auth trust boundary — not a new attack
+  surface.
 
-These are the only two outbound network integrations the app makes.
+These are the three outbound network integrations the app (backend + browser
+sign-in) makes.
 
 ## Not in scope for this feature
 

@@ -399,3 +399,92 @@ def test_screen_1_2_3_and_the_generative_background_are_not_regressed():
 
     for stage_value in ("stage: 'idle'", "'analyzing'", "'done'", "'error'"):
         assert stage_value in body
+
+
+# ---------------------------------------------------------------------------
+# Live-browser-session findings (not catchable by jsdom/pytest gates) —
+# source-level structural regressions (no JS unit lane, per plan.md/AC8).
+# ---------------------------------------------------------------------------
+
+
+def test_analyze_completion_is_gated_on_response_and_min_animation_not_visibility():
+    """Finding #3: results stalled on the analyzing spinner until a tab
+    visibilitychange forced a re-render (backend 200 + persisted, console
+    empty). The completion handoff must fire on (response arrived AND minimum
+    animation elapsed), resolved event-driven from EITHER the fetch settling OR
+    a one-shot timer — never from the status ticker's setState, and never
+    depending on a visibility/focus event.
+
+    Source-level structural proof (no JS unit lane)."""
+    body = client.get("/static/app.js").text
+
+    # A dedicated two-condition finalize gate exists...
+    assert "_tryFinalizeAnalysis" in body
+    assert "_beginAnalyzePending" in body
+    # ...requiring BOTH the arrived result AND the min-animation flag.
+    assert "pending.result === null || !pending.minReached" in body
+    # A one-shot MINIMUM-animation timer (a macrotask, NOT the status ticker)
+    # marks the second condition and re-checks the gate.
+    assert "MIN_ANALYZE_ANIMATION_MS" in body
+    assert "_minAnimationTimer = setTimeout(" in body
+    # The fetch-success path stores the result and defers to the gate — it must
+    # NOT advance to results directly (the old stalling handoff is gone).
+    assert "this._advanceToResults(analysisResult)" not in body
+    assert "this._analyzePending.result = analysisResult" in body
+    # Completion never depends on a visibility/focus event.
+    assert "visibilitychange" not in body
+
+
+def test_backend_fetches_have_abort_timeouts_with_a_server_not_responding_message():
+    """Finding #4: a request to a dead-but-accepting port (a WSL relay that
+    ACKs but never answers) hung forever with an empty console. Every backend
+    fetch must carry an AbortController deadline — a generous one for /analyze
+    (Claude can take ~60s) and a shorter one for the JSON /api/* calls — and an
+    abort must surface the existing inline error UI with a 'server not
+    responding' message.
+
+    Source-level structural proof (no JS unit lane)."""
+    body = client.get("/static/app.js").text
+
+    # AbortController-based deadline wrapper.
+    assert "function fetchWithTimeout(" in body
+    assert "new AbortController()" in body
+    assert "controller.abort()" in body
+    assert "signal: controller.signal" in body
+    # Two distinct budgets: 120s for analyze, 30s for the JSON API calls.
+    assert "ANALYZE_FETCH_TIMEOUT_MS = 120000" in body
+    assert "API_FETCH_TIMEOUT_MS = 30000" in body
+    # The analyze call passes the long deadline; authorizedFetch defaults to
+    # the short API one for every /api/* call.
+    assert "authorizedFetch('/analyze', { method: 'POST', body: formData }, ANALYZE_FETCH_TIMEOUT_MS)" in body
+    assert "timeoutMs || API_FETCH_TIMEOUT_MS" in body
+    # An abort/timeout raises a tagged error whose message the inline error UI
+    # shows ("server isn't responding") — same UI every fetch failure uses.
+    assert "isTimeout" in body
+    assert "isn’t responding" in body
+
+
+def test_sample_type_selection_never_auto_runs_a_paid_analysis():
+    """Finding #5 (UX): selecting a picture TYPE from the sample chooser must
+    only SELECT it (visible selected state + filename shown + state updated) —
+    the paid analysis runs only from an explicit user action (the "Analyze this
+    sample" button), matching the drop-a-file flow. A mere type/sample
+    selection must never start a Claude call.
+
+    Source-level structural proof (no JS unit lane)."""
+    body = client.get("/static/app.js").text
+
+    # A sample row / keyboard-activate only SELECTS (selectSample) — never runs.
+    assert "selectSample = " in body
+    assert "self.selectSample(key)" in body
+    # A separate, explicit run affordance is the ONLY sample path to runAnalysis.
+    assert "runSelectedSample = " in body
+    assert "renderSampleRunAffordance" in body
+    assert "Analyze this sample" in body
+    assert "onClick: self.runSelectedSample" in body
+    # The selected type is visibly reflected (selected state + filename shown).
+    assert "'Selected: ' + sample.filename" in body
+    # The old immediate-run-on-select wiring is gone: no sample row onClick
+    # calls an analyze runner, and no `self.analyze(` call site remains.
+    assert "onClick: function () { self.analyze(key); }" not in body
+    assert "self.analyze(key)" not in body

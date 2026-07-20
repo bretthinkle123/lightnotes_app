@@ -13,13 +13,36 @@ the real ``rawpy.imread`` call, which LibRaw genuinely rejects.
 """
 
 import io
+import os
+import shutil
 import socket
+from pathlib import Path
 
 import pytest
 from PIL import Image
 
 from app import db
 from app.schemas import ChipSegment, RecipeResponse, Section, TextSegment, VibeContent, VibesBlock
+
+# The repo's real var/ (the developer's live SQLite DB + photo blobs). No test
+# may ever create or mutate it — see `_forbid_real_var_writes` below.
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_REPO_VAR_DIR = _REPO_ROOT / "var"
+
+
+def _var_signature(var_dir: Path) -> dict[str, tuple[int, int]]:
+    """A content signature of the repo var/ tree: relative path -> (size,
+    mtime_ns) for every file. Empty dict when var/ is absent. Used by the
+    guard fixture to detect ANY test-induced create/modify of the real var/,
+    regardless of how an escape happens."""
+    if not var_dir.exists():
+        return {}
+    signature: dict[str, tuple[int, int]] = {}
+    for path in var_dir.rglob("*"):
+        if path.is_file():
+            stat = path.stat()
+            signature[str(path.relative_to(var_dir))] = (stat.st_size, stat.st_mtime_ns)
+    return signature
 
 
 @pytest.fixture(autouse=True)
@@ -37,11 +60,65 @@ def _lightnotes_db_in_memory(monkeypatch):
     on SQLite in-memory, no real file, no network). A test that needs a
     real on-disk file to prove durability across a simulated restart
     overrides `LIGHTNOTES_DB_PATH` itself (see tests/integration/test_daily_cap.py).
+
+    Hardening (finding #6). Setting the env var is not enough on its own: the
+    real-`var/` leak that seeded `uid-perf-measure2` rows came from a DB access
+    that resolved the path at a moment the override was NOT active, so
+    `_resolve_db_path()` returned the repo default `var/lightnotes.db` and
+    `get_connection()` created the developer's real database. This also patches
+    `db._resolve_db_path` so it can NEVER return that repo default during a
+    test — it yields an explicit override (a tmp path, e.g. test_daily_cap) if
+    one is set, else `:memory:`, but never `var/lightnotes.db`. Belt-and-braces
+    with the `_forbid_real_var_writes` guard below.
     """
     monkeypatch.setenv("LIGHTNOTES_DB_PATH", ":memory:")
+
+    # Delegate to (not replace) the real resolver, so its own body still runs
+    # and stays covered — we only override the ONE unsafe outcome: an unset
+    # env resolving to the repo default var/lightnotes.db.
+    real_resolve_db_path = db._resolve_db_path
+
+    def _test_safe_resolve_db_path() -> str:
+        resolved = real_resolve_db_path()
+        # Honor an explicit override (a tmp path, e.g. test_daily_cap); route
+        # the unset case to :memory: — never the repo's real var/ default.
+        return resolved if os.environ.get("LIGHTNOTES_DB_PATH") else ":memory:"
+
+    monkeypatch.setattr(db, "_resolve_db_path", _test_safe_resolve_db_path)
     db.reset_for_tests()
     yield
     db.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _forbid_real_var_writes():
+    """Guard (finding #6): fail any test that creates or modifies the repo's
+    real `var/` directory (the developer's live SQLite DB + photo blobs).
+
+    Tests run entirely on `:memory:` + per-test tmp dirs; a write into repo
+    `var/` means DB/blob isolation escaped (the class of bug that left real
+    `uid-perf-measure2` rows behind). Snapshots the tree before the test and,
+    after it, fails loudly if anything changed — removing a var/ this test
+    newly created so the guard leaves no trace. A pre-existing developer var/
+    is never deleted, only reported, so this is safe to run on a real machine.
+    """
+    existed_before = _REPO_VAR_DIR.exists()
+    before = _var_signature(_REPO_VAR_DIR)
+    yield
+    after = _var_signature(_REPO_VAR_DIR)
+    if before == after:
+        return
+    added_or_removed = sorted(set(before) ^ set(after))
+    modified = sorted(key for key in before if key in after and before[key] != after[key])
+    changed = added_or_removed + modified
+    # Clean up a var/ this test NEWLY created so the guard leaves no trace; a
+    # pre-existing developer var/ is left untouched (report only).
+    if not existed_before and _REPO_VAR_DIR.exists():
+        shutil.rmtree(_REPO_VAR_DIR, ignore_errors=True)
+    pytest.fail(
+        "a test wrote to the repo's real var/ — DB/blob isolation escaped "
+        f"(changed paths: {changed}); every test must use :memory: or a tmp dir"
+    )
 
 
 @pytest.fixture(autouse=True)
