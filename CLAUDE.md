@@ -31,13 +31,14 @@
 ## How to run / build / test
 - Start: `.venv/bin/python -m uvicorn app.main:app --port 8000` (smoke check expects HTTP 200 at `http://localhost:8000/health`)
 - Test:  `.venv/bin/python -m pytest --cov=app`
+- E2E (browser):  `npm install && npx playwright install chromium` (one-time), then `make e2e` — a Playwright lane (`@playwright/test`, exact-pinned `1.61.1`) that stubs only the Firebase Auth SDK + `/analyze` and drives the real frontend against a real `uvicorn` process; needs neither the auth emulator nor a paid Claude key. Not yet wired into the CI merge gate (deferred, opt-in follow-up).
 - Migrate: none — idempotent `app/db/schema.sql` bootstrap runs on first use; delete `var/` to reset (see Stack: Migration tool).
 - Deploy: CI on merge — post-merge workflows in `.github/workflows/`; see the ci-conventions + delivery-conventions skills.
 
 ## Frontend design source
 - Design source: see `design/` (Claude Design export) — `design/README.md` + `design/Lightnotes App.dc.html` are the authoritative build spec/geometry; normalized into `.pipeline/design-spec.md` (approved).
 - Target: web.
-- Notes: the frontend replicates the design 1:1 (SCREEN-1/2/3, CMP-1…CMP-15, the non-regressable generative aperture-lens background); gaps the design leaves open (error/disabled/focus/reduced-motion states, real file-input wiring) are designed in plan.md Frontend "Open items".
+- Notes: the frontend replicates the design 1:1 (SCREEN-1/2/3, CMP-1…CMP-15, the non-regressable generative aperture-lens background); gaps the design leaves open (error/disabled/focus/reduced-motion states, real file-input wiring) are designed in plan.md Frontend "Open items". **feature-3 deviation (operator-directed, `.pipeline/interventions.md`):** the design's original sample-photo dropdown "triggers analysis on row-select" behavior is replaced by a separate, non-triggering `[Type ▾]` shot-detail pill, and the "Try a sample photo" capability (dropdown, code, bundled assets) is removed entirely — see the root `README.md`'s "Scope & design decisions (Feature 3...)" section.
 
 ## Conventions
 - Backend package is `app/`; single-responsibility modules under `app/services/` (decode, metrics, recipe, anthropic_client), `app/routes/`, `app/config/` (secrets facade), `app/logging/` (structlog facade). Cross-cutting concerns (secrets, logging, errors) always go through their facade — never inline `os.environ` or ad-hoc loggers.

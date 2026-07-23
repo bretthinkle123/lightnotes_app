@@ -234,3 +234,8 @@ reports/
 scratch_*
 load/results.json
 mutants/
+
+# Playwright (feature-3-analysis-flow's E2E lane — package.json/playwright.config.js)
+test-results/
+playwright-report/
+playwright/.cache/

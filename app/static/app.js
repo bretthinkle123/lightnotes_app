@@ -20,12 +20,10 @@
  *   - real drag/drop + hidden <input type=file> (openFilePicker/handleDrop/
  *     handleFileInputChange), routed through `runAnalysis()` -> a real
  *     `POST /analyze` call
- *   - the sample dropdown now fetches the bundled sample JPEG as a Blob and
- *     posts it through the SAME `runAnalysis()` path a real upload takes
- *     (AC9 — exercises the real analyzer, not a mock); `SAMPLES` no longer
- *     carries the old hardcoded mock `vibes`/`headerNote`/`opener`/`file`/
- *     `date` fields (dead now that the real backend generates that content;
- *     removed rather than left unused, per "delete before you add")
+ *   - (superseded — see the feature-3 T2 note below) a sample-photo chooser
+ *     originally posted a bundled asset through the SAME `runAnalysis()`
+ *     path a real upload takes; that whole capability was later removed
+ *     entirely (operator O1), so it is not described here by name anymore
  *   - `analyzing` is now driven by the in-flight fetch promise, not a fixed
  *     timer; the STATUS text feed still cycles every 750ms (unchanged
  *     ticker) while the request is outstanding
@@ -81,6 +79,32 @@
  * back to the analyze flow from these screens. Every new fetch goes through
  * the SAME `authorizedFetch()` facade T10 introduced — no second call site
  * attaches its own header.
+ *
+ * feature-3-analysis-flow, T2 (this segment — the photo-type hint pill +
+ * removal of the "Try a sample photo" capability, operator O1, plan.md
+ * "Frontend §1/§2"):
+ *   - a new `[Type ▾]` shot-detail pill (`state.photoType`, the `PHOTO_TYPES`
+ *     data bank, `renderTypeDropdown`) reuses the EXACT SAME CMP-7
+ *     `renderShotDetailRow`/`SHOT_DETAIL_BUTTON_STYLE` pattern the existing
+ *     `[Focal ▾]`/`[Light ▾]` pills use — a third pill, not a new visual
+ *     primitive. Selecting a value ONLY sets `state.photoType` and closes
+ *     the menu (AC1) — never `runAnalysis`/`fetch`; the hint is sent with
+ *     every analysis as `formData.append('photo_type', ...)` on both real-
+ *     upload paths (`handleDrop`/`handleFileInputChange`, AC5).
+ *   - the ENTIRE "Try a sample photo" capability is removed (operator O1 —
+ *     "no point, the person will get their feedback when they use the tool
+ *     after uploading their actual picture", AC6): `SAMPLES`, the
+ *     `SAMPLE_*_STYLE` constants, `selectSample`/`runSelectedSample`/
+ *     `renderSampleDropdown`/`renderSampleRunAffordance`, `curSample()`, the
+ *     `sampleKey` state field, and the "or"/sample UI between the shot-detail
+ *     pills and the format line are all deleted, not just unreferenced — the
+ *     bundled `app/static/samples/*.jpg` assets are deleted too (a served-
+ *     but-unreachable asset would be dishonest). `'auto'` for focal/light is
+ *     now simply "no hint" — there is no sample left to inherit from, and a
+ *     real upload never had one to inherit from either (feature-2 finding
+ *     #4 already cleared `sampleKey` on upload), so `resolvedFocalRecord`/
+ *     `resolvedLightRecord` drop their `curSample()` lookup with no change
+ *     in real-upload behavior.
  */
 (function () {
   'use strict';
@@ -189,19 +213,6 @@
     st('padding:9px 14px;border-radius:10px;font-size:13px;font-weight:500;color:#3a3833;cursor:pointer'),
     'background:#f7f6f4'
   );
-  var OR_TEXT_STYLE = st('font-size:13px;color:#8a867f');
-  var SAMPLE_BUTTON_STYLE = hoverMerge(
-    st('border:none;cursor:pointer;background:#1f1e1c;color:#f7f6f4;border-radius:999px;padding:12px 24px;font-size:14px;font-weight:500;display:flex;align-items:center;gap:9px;transition:all .2s ease'),
-    'transform:translateY(-1px);background:#000000'
-  );
-  var SAMPLE_CARET_STYLE = st('font-size:11px;opacity:.7');
-  var SAMPLE_MENU_STYLE = st('position:absolute;left:50%;transform:translateX(-50%);top:calc(100% + 10px);z-index:10;min-width:272px;background:#ffffff;border:1px solid rgba(31,30,28,.1);border-radius:18px;box-shadow:0 30px 70px -25px rgba(31,30,28,.35);padding:7px;text-align:left;animation:kfUp .2s ease both');
-  var SAMPLE_ROW_STYLE = hoverMerge(
-    st('display:flex;flex-direction:column;gap:2px;padding:11px 15px;border-radius:12px;cursor:pointer'),
-    'background:#f1efeb'
-  );
-  var SAMPLE_ROW_LABEL_STYLE = st('font-size:14px;font-weight:600;color:#1f1e1c');
-  var SAMPLE_ROW_DESC_STYLE = st('font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#a09c94');
   var FORMAT_LINE_STYLE = st('font-family:ui-monospace,Menlo,monospace;font-size:11.5px;color:#a09c94');
   var ANALYZING_WRAP_STYLE = st('display:flex;flex-direction:column;align-items:center;gap:14px;padding:8px 0');
   var STATUS_TEXT_STYLE = st('font-size:15px;font-weight:500;animation:kfPulse 1.6s ease-in-out infinite');
@@ -316,16 +327,17 @@
   //    are permanent UI content (plan.md "Client-side data banks kept from
   //    the design — not backend concerns").
   //
-  //    SAMPLES (T8): trimmed to just the dropdown row + shot-context seed
-  //    (`label`/`desc`/`focal`/`light`) plus the bundled asset path (`src`)
-  //    and the filename sent to the backend (`filename`). The original
-  //    design's hardcoded mock `vibes`/`headerNote`/`opener`/`file`/`date`
-  //    fields are REMOVED here (not just unused) — the real backend now
-  //    generates that content for every analysis, sample or upload alike
-  //    (plan.md "Sample-photo flow": "The header file/date come from the
-  //    real response... replacing the mock placeholders"), so keeping the
-  //    old mock copy around would be dead weight (code-standards "delete
-  //    before you add").
+  //    PHOTO_TYPES (feature-3, T2): the new pre-upload genre hint bank,
+  //    mirroring FOCALS/LIGHTS' `{k, label}` shape exactly — a third
+  //    shot-detail pill, not a new data primitive. `k` is the literal value
+  //    sent as the `photo_type` form field (`app/schemas.py::PhotoTypeHint`
+  //    allowlist); `auto` sends no genre hint (the backend's
+  //    `_describe_shot_context` omits the phrase for `auto`).
+  //
+  //    The "Try a sample photo" capability (its SAMPLES data bank, the
+  //    SAMPLE_*_STYLE constants, and every function that read them) is
+  //    REMOVED entirely as of feature-3 T2 (operator O1) — see this file's
+  //    header docstring.
   // ==========================================================================
 
   var STATUS = ['Opening {file}…', 'Reading the histogram…', 'Measuring white balance…', 'Checking noise at 100%…', 'Tracing edges & detail…', 'Writing your note…'];
@@ -381,16 +393,16 @@
     { k: 'shade', label: 'Open shade', short: 'open shade', note: 'open shade runs flat and cool — the warmth will have to come from you' }
   ];
 
-  // Bundled sample photos (plan.md "Sample-photo flow" + approved Q3: three
-  // small original JPEGs, app/static/samples/). Picking one fetches the
-  // asset as a Blob and posts it through the exact same runAnalysis() path
-  // a real upload takes (AC9) — pre-seeded focal/light match the design's
-  // original SAMPLES focal/light so Claude leans toward the right genre.
-  var SAMPLES = {
-    portrait: { label: 'Portrait', desc: '85 mm · window light', focal: '85', light: 'side', src: '/static/samples/portrait.jpg', filename: 'portrait.jpg' },
-    scenic: { label: 'Scenic portrait', desc: '35 mm · golden-hour backlight', focal: '35', light: 'back', src: '/static/samples/scenic.jpg', filename: 'scenic.jpg' },
-    landscape: { label: 'Landscape', desc: '24 mm · late-afternoon valley', focal: '24', light: 'front', src: '/static/samples/landscape.jpg', filename: 'landscape.jpg' }
-  };
+  // feature-3, T2 — the pre-upload photo-type/genre hint (plan.md "Frontend
+  // §1"), a third shot-detail pill alongside FOCALS/LIGHTS. `k` values match
+  // `app/schemas.py::PhotoTypeHint`'s allowlist exactly (auto/portrait/
+  // scenic/landscape) — the server rejects anything else with a 422.
+  var PHOTO_TYPES = [
+    { k: 'auto', label: 'Auto · from photo' },
+    { k: 'portrait', label: 'Portrait' },
+    { k: 'scenic', label: 'Scenic' },
+    { k: 'landscape', label: 'Landscape' }
+  ];
 
   // Inline SVG feTurbulence noise tile (180px) — the film-grain overlay texture.
   var GRAIN = 'url("data:image/svg+xml;utf8,<svg xmlns=\'http://www.w3.org/2000/svg\' width=\'180\' height=\'180\'><filter id=\'n\'><feTurbulence type=\'fractalNoise\' baseFrequency=\'0.8\' numOctaves=\'2\' stitchTiles=\'stitch\'/></filter><rect width=\'180\' height=\'180\' filter=\'url(%23n)\' opacity=\'0.55\'/></svg>")';
@@ -764,11 +776,14 @@
       //         (null until the first analysis completes)
       // copied: "Copy these notes" feedback · step: STATUS index while analyzing
       // signIdx: SIGNOFFS index; -1 = not analyzed yet -> per-load random _sign0 is used
-      // sampleKey: SAMPLES key picked from the dropdown (null for a real
-      //            upload — never falls back to a sample for shot-context
-      //            display purposes, T8) · vibe: results tab key
-      // openMenu: which home dropdown is open (null | 'sample' | 'focal' | 'light')
-      // focalKey/lightKey: shot-detail picks ('auto' inherits from the sample photo)
+      // vibe: results tab key
+      // openMenu: which home dropdown is open (null | 'type' | 'focal' | 'light')
+      // photoType: the pre-upload genre hint pick (feature-3, T2 — the
+      //            `[Type ▾]` pill; 'auto' = no hint, sent as-is to the
+      //            backend, which resolves 'auto' server-side)
+      // focalKey/lightKey: shot-detail picks ('auto' = no hint — the "Try a
+      //            sample photo" capability this used to inherit from was
+      //            removed entirely in feature-3 T2, operator O1)
       // dragActive: dragover/dragenter tint on the drop box (T8 §1)
       // errorMessage: the backend's safe error.message for the 'error' stage (T8 §4)
       // pendingFileName: the upload's filename, shown in the analyzing STATUS
@@ -796,8 +811,8 @@
       //       (account): accountConfirmText/accountDeleteBusy/
       //       accountDeleteError.
       this.state = {
-        stage: 'idle', copied: false, step: 0, signIdx: -1, sampleKey: null,
-        vibe: 'natural', openMenu: null, focalKey: 'auto', lightKey: 'auto', result: null,
+        stage: 'idle', copied: false, step: 0, signIdx: -1,
+        vibe: 'natural', openMenu: null, photoType: 'auto', focalKey: 'auto', lightKey: 'auto', result: null,
         dragActive: false, errorMessage: null, pendingFileName: null,
         reducedMotion: readReducedMotionQuery().matches,
         view: 'loading', user: null, authBusy: false, authError: null,
@@ -1075,10 +1090,21 @@
         });
       }
 
-      // status ticker: advances the analyzing feedback every 750 ms
+      // status ticker: advances the analyzing feedback every 750 ms.
+      // feature-3, T4: ALSO doubles as a bounded self-heal backstop — it
+      // re-checks the completion gate on this existing low-frequency cadence
+      // (plan.md Frontend §4), so a complete-but-not-yet-committed result can
+      // never be permanently stranded. This is deliberately NOT the primary
+      // trigger — that stays the macrotask timer / fetch continuation in
+      // `_beginAnalyzePending`/`runAnalysis` below, preserving finding #3's
+      // "never depend on the ticker" invariant (`_tryFinalizeAnalysis` is a
+      // no-op here in the overwhelmingly common case where nothing upstream
+      // has gone wrong — it only ever does anything if the primary triggers
+      // somehow failed to).
       this._statusTicker = setInterval(function () {
         if (self.state.stage !== 'analyzing') return;
         self.setState(function (s) { return { step: (s.step + 1) % STATUS.length }; });
+        self._tryFinalizeAnalysis();
       }, 750);
 
       // Live prefers-reduced-motion changes (T8 §7) — keeps every render's
@@ -1108,7 +1134,7 @@
           // (possibly a different account, on a shared machine).
           self.setState({
             user: null, view: 'signin', stage: 'idle', result: null, copied: false,
-            step: 0, sampleKey: null, focalKey: 'auto', lightKey: 'auto',
+            step: 0, photoType: 'auto', focalKey: 'auto', lightKey: 'auto',
             openMenu: null, errorMessage: null, dragActive: false,
             photosList: [], photosNextCursor: null, photosLoading: false, photosLoaded: false, photosError: null,
             detailPhotoId: null, detailPhoto: null, detailLoading: false, detailError: null,
@@ -1149,14 +1175,7 @@
       clearTimeout(this._copyTimer);
       clearInterval(this._statusTicker);
       this._clearAnalyzePending(); // finding #3 — drop the completion-gate timer
-    }
-
-    /** The currently-picked sample record, or null when no sample was picked
-        (e.g. a real file-input/drag upload, T8) — deliberately never falls
-        back to a default sample: a plain upload has no sample to infer
-        shot-context DISPLAY from (see resolvedFocalRecord/resolvedLightRecord). */
-    curSample() {
-      return this.state.sampleKey ? SAMPLES[this.state.sampleKey] : null;
+      clearTimeout(this._finalizeCommitTimer); // feature-3 T4 — drop the deferred finalize commit, if scheduled
     }
 
     /** Current vibe tab key, guarded against data mismatches (falls back to
@@ -1171,17 +1190,18 @@
         shot-notes line (DISPLAY only — the OUTGOING /analyze request always
         sends state.focalKey/lightKey as-is, 'auto' included; the backend's
         AnalyzeForm resolves 'auto' server-side). An explicit dropdown pick
-        wins; 'auto' inherits from a picked sample; 'auto' with no sample (a
-        plain upload) resolves to null so the letter can honestly omit what
-        it doesn't know (T8 — renderLetter skips an empty shot-note). */
+        wins; 'auto' resolves to null so the letter can honestly omit what
+        it doesn't know (T8 — renderLetter skips an empty shot-note).
+        feature-3, T2: no longer inherits from a picked sample — the "Try a
+        sample photo" capability is gone (operator O1), and a real upload
+        never had a sample to inherit from either, so this is a
+        simplification with no behavior change for a real upload. */
     resolvedFocalRecord() {
-      var sample = this.curSample();
-      var key = this.state.focalKey !== 'auto' ? this.state.focalKey : (sample ? sample.focal : null);
+      var key = this.state.focalKey !== 'auto' ? this.state.focalKey : null;
       return key ? (FOCALS.filter(function (f) { return f.k === key; })[0] || null) : null;
     }
     resolvedLightRecord() {
-      var sample = this.curSample();
-      var key = this.state.lightKey !== 'auto' ? this.state.lightKey : (sample ? sample.light : null);
+      var key = this.state.lightKey !== 'auto' ? this.state.lightKey : null;
       return key ? (LIGHTS.filter(function (l) { return l.k === key; })[0] || null) : null;
     }
 
@@ -1194,7 +1214,7 @@
       return SIGNOFFS[this._sign0 % SIGNOFFS.length];
     }
 
-    /** Toggle one home dropdown ('sample' | 'focal' | 'light'); opening one closes the
+    /** Toggle one home dropdown ('type' | 'focal' | 'light'); opening one closes the
         others. stopPropagation keeps the document-level click-away listener from
         immediately re-closing it. */
     toggleMenu(key, event) {
@@ -1223,12 +1243,18 @@
      * T8 — the real analysis pipeline: POST `file` to `/analyze` and drive
      * the idle -> analyzing -> done/error state machine, now genuinely
      * driven by the request's promise (plan.md open item #2) rather than a
-     * fixed timer. `shotContext.focal`/`.light` are sent exactly as given
-     * ('auto' included) — the backend resolves 'auto' itself. Every failure
-     * mode (4xx validation, 503 missing-key, 429 rate-limit, or a network
-     * failure) lands in the inline 'error' stage with the backend's own
-     * safe `error.message` (plan.md open item #3, AC5/AC6's envelope —
-     * never a raw exception or internal detail).
+     * fixed timer. `shotContext.focal`/`.light`/`.photoType` are sent
+     * exactly as given ('auto' included) — the backend resolves 'auto'
+     * itself. Every failure mode (4xx validation, 503 missing-key, 429
+     * rate-limit, or a network failure) lands in the inline 'error' stage
+     * with the backend's own safe `error.message` (plan.md open item #3,
+     * AC5/AC6's envelope — never a raw exception or internal detail).
+     *
+     * feature-3, T2: `shotContext.photoType` (the new `[Type ▾]` pill's
+     * pick) is appended to the request as `photo_type` (AC5) — the SAME two
+     * real-upload call sites as `focal`/`light` (`handleDrop`/
+     * `handleFileInputChange`; the old sample-run call site is gone,
+     * operator O1).
      */
     runAnalysis = (file, shotContext) => {
       if (this.state.stage === 'analyzing') return; // one in-flight request at a time
@@ -1249,6 +1275,7 @@
       formData.append('file', file, file.name || 'upload');
       formData.append('focal', shotContext.focal);
       formData.append('light', shotContext.light);
+      formData.append('photo_type', shotContext.photoType);
       // T10 (AC36): every call to this app's own backend attaches
       // `Authorization: Bearer` through the one authorizedFetch() facade.
       // Finding #4: the analyze call carries the generous 120s deadline.
@@ -1304,16 +1331,38 @@
 
     /** Finding #3 — advance to results only once BOTH conditions hold: the
         response has arrived AND the minimum animation has elapsed. Idempotent;
-        safe to call from either trigger; a no-op if the run was already
-        finalized/cleared or is no longer 'analyzing' (e.g. an error). No
-        dependence on any visibility/focus event. */
+        safe to call from either trigger (the macrotask timer, the fetch
+        continuation, or the ticker backstop below); a no-op if the run was
+        already finalized/cleared or is no longer 'analyzing' (e.g. an
+        error). No dependence on any visibility/focus event.
+        feature-3, T4 — defense-in-depth (UNCONFIRMED mechanism; see
+        `.pipeline/debug-notes.md`'s 2026-07-22 entry: three tested repro
+        conditions — a plain slow response, a genuinely backgrounded tab, an
+        8x CPU throttle — found no evidence this commit is EVER actually
+        deferred under Playwright/Chromium; this is applied anyway per
+        plan.md Frontend §4 because it costs nothing and directly targets
+        the theorized "React scheduler defers a promise-continuation
+        setState under animation load" mechanism, not because a harness
+        reproduced the bug it targets): the finalizing commit is delivered
+        on its OWN macrotask — never synchronously inside whichever
+        continuation (fetch `.then`, timer, or ticker) called this function
+        — and forced through immediately via `ReactDOM.flushSync`, so it
+        never depends on scheduler goodwill under load. */
     _tryFinalizeAnalysis() {
       var pending = this._analyzePending;
       if (!pending || pending.result === null || !pending.minReached) return;
       if (this.state.stage !== 'analyzing') return;
       var result = pending.result;
       this._clearAnalyzePending();
-      this._advanceToResults(result);
+      var self = this;
+      this._finalizeCommitTimer = setTimeout(function () {
+        // Re-check stage at execution time, not just at schedule time — the
+        // component could theoretically have been reset/unmounted in the
+        // near-zero gap before this macrotask runs (componentWillUnmount
+        // also clears this timer directly, belt-and-suspenders).
+        if (self.state.stage !== 'analyzing') return;
+        ReactDOM.flushSync(function () { self._advanceToResults(result); });
+      }, 0);
     }
 
     /** Finding #3 — tear down the completion gate (pending result + the
@@ -1324,48 +1373,6 @@
       clearTimeout(this._minAnimationTimer);
     }
 
-    /** Sample SELECTION (live-session finding #5 — a mere selection must never
-        spend money): picking a type/sample from the chooser ONLY marks it
-        selected — sets `sampleKey` plus the sample's own focal/light (its true
-        shot data, so "what is analyzed" == "what is shown" in the results
-        letter) and closes the menu. It does NOT fetch or analyze; the paid run
-        starts only from the explicit "Analyze this sample" affordance
-        (`runSelectedSample`), exactly as a dropped/picked file waits for the
-        user's own action before anything runs. */
-    selectSample = (styleKey) => {
-      if (this.state.stage === 'analyzing') return;
-      var key = SAMPLES[styleKey] ? styleKey : 'landscape';
-      var sample = SAMPLES[key];
-      this.setState({ sampleKey: key, focalKey: sample.focal, lightKey: sample.light, openMenu: null });
-    };
-
-    /** The explicit run affordance for the CURRENTLY-selected sample
-        (live-session finding #5): fetches the bundled sample JPEG as a Blob and
-        runs it through the EXACT SAME runAnalysis() a real upload takes (AC9 —
-        the real analyzer, not canned data). No paid Claude call can start
-        without this deliberate user action. */
-    runSelectedSample = () => {
-      if (this.state.stage === 'analyzing') return;
-      var key = this.state.sampleKey;
-      if (!key || !SAMPLES[key]) return;
-      var sample = SAMPLES[key];
-      fetch(sample.src)
-        .then((response) => {
-          // A missing sample asset returns a 404 HTML page, which would
-          // otherwise be posted as a "photo" and come back as a confusing
-          // "unreadable image" error. Fail honestly instead.
-          if (!response.ok) throw new Error('sample asset fetch failed: ' + response.status);
-          return response.blob();
-        })
-        .then((blob) => {
-          var file = new File([blob], sample.filename, { type: 'image/jpeg' });
-          this.runAnalysis(file, { focal: sample.focal, light: sample.light });
-        })
-        .catch(() => {
-          this.setState({ stage: 'error', errorMessage: 'Couldn’t load that sample photo. Please try again.' });
-        });
-    };
-
     /** Opens the hidden file picker (T8 §1) — only reachable from idle;
         clicking the record-mark/drag-text area triggers this. */
     openFilePicker = () => {
@@ -1374,19 +1381,15 @@
     };
 
     /** The hidden <input type=file>'s onChange — routes the picked file
-        through the same runAnalysis() path as drag/drop and sample picks. */
+        through the same runAnalysis() path as drag/drop. */
     handleFileInputChange = (event) => {
       var file = event.target.files && event.target.files[0];
       event.target.value = ''; // allow re-selecting the same file later
-      // Finding #4 — a real upload has no sample: clear any lingering
-      // sampleKey so curSample() honors its "null for a real upload"
-      // invariant (otherwise a previously-picked sample's focal/light would
-      // still show on this upload's letter). focalKey/lightKey are left as-is
-      // here — they carry the user's own explicit dropdown picks for THIS
-      // upload; reset() is what returns them to 'auto' for a fresh start.
+      // focalKey/lightKey/photoType are left as-is here — they carry the
+      // user's own explicit dropdown picks for THIS upload; reset() is what
+      // returns them to 'auto' for a fresh start.
       if (file) {
-        this.setState({ sampleKey: null });
-        this.runAnalysis(file, { focal: this.state.focalKey, light: this.state.lightKey });
+        this.runAnalysis(file, { focal: this.state.focalKey, light: this.state.lightKey, photoType: this.state.photoType });
       }
     };
 
@@ -1405,33 +1408,27 @@
     };
 
     /** drop clears the tint and, from idle, routes the dropped file through
-        runAnalysis() — the same path a picked file or sample takes. */
+        runAnalysis() — the same path a picked file takes. */
     handleDrop = (event) => {
       event.preventDefault();
       this.setState({ dragActive: false });
       if (this.state.stage !== 'idle') return;
       var file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
-      // Finding #4 — same as handleFileInputChange: a dropped real file has no
-      // sample, so clear any lingering sampleKey to keep curSample() null.
       if (file) {
-        this.setState({ sampleKey: null });
-        this.runAnalysis(file, { focal: this.state.focalKey, light: this.state.lightKey });
+        this.runAnalysis(file, { focal: this.state.focalKey, light: this.state.lightKey, photoType: this.state.photoType });
       }
     };
 
     /** "Analyze another RAW" / "Try another photo" — back to the idle home
         screen from either 'done' or the T8 'error' stage. */
     reset = () => {
-      // Finding #4 — returning to idle is a clean slate: clear the picked
-      // sample and return the shot-detail dropdowns to their 'auto' defaults,
-      // so a sample analyzed just now can't leak its focal/light (which a
-      // sample pick writes into focalKey/lightKey, see analyze()) into the
-      // next real upload. curSample()'s "null for a real upload" invariant
-      // depends on sampleKey being cleared here.
+      // Finding #4 — returning to idle is a clean slate: return every
+      // shot-detail dropdown (type/focal/light) to its 'auto' default so a
+      // just-analyzed pick can't leak into the next real upload.
       this._clearAnalyzePending(); // finding #3 — no stale completion-gate timer survives a reset
       this.setState({
         stage: 'idle', copied: false, step: 0, openMenu: null, errorMessage: null,
-        dragActive: false, sampleKey: null, focalKey: 'auto', lightKey: 'auto'
+        dragActive: false, photoType: 'auto', focalKey: 'auto', lightKey: 'auto'
       });
       try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (error) { window.scrollTo(0, 0); }
     };
@@ -1725,6 +1722,36 @@
       } });
     }
 
+    /** feature-3, T2 — the new `[Type ▾]` pre-upload genre-hint pill,
+        reusing the SAME CMP-7 pattern (`SHOT_DETAIL_BUTTON_STYLE`,
+        `renderShotDetailRow`) `renderFocalDropdown`/`renderLightDropdown`
+        already use — a third pill, not a new visual primitive (plan.md
+        "Frontend §1", O1 resolved: separate controls). Picking a row ONLY
+        sets `state.photoType` and closes the menu (AC1) — never
+        `runAnalysis`/`fetch`. */
+    renderTypeDropdown() {
+      var open = this.state.openMenu === 'type';
+      var self = this;
+      var label = this.state.photoType === 'auto' ? 'Auto' : (PHOTO_TYPES.filter(function (o) { return o.k === self.state.photoType; })[0] || {}).label;
+      return h('div', { style: DROPDOWN_WRAP_STYLE },
+        h(Hoverable, { render: function (hovered, onEnter, onLeave) {
+          return h('button', {
+            type: 'button', onClick: function (e) { self.toggleMenu('type', e); },
+            onMouseEnter: onEnter, onMouseLeave: onLeave, style: SHOT_DETAIL_BUTTON_STYLE(hovered)
+          },
+            h('span', { key: 'label', style: SHOT_DETAIL_LABEL_STYLE }, 'Photo type'),
+            label,
+            h('span', { key: 'caret', style: SHOT_DETAIL_CARET_STYLE }, '▾')
+          );
+        } }),
+        open ? h('div', { style: withMotion(SHOT_MENU_STYLE, this.state.reducedMotion) },
+          PHOTO_TYPES.map(function (option) {
+            return self.renderShotDetailRow(option, self.state.photoType, function () { self.setState({ photoType: option.k, openMenu: null }); });
+          })
+        ) : null
+      );
+    }
+
     renderFocalDropdown() {
       var open = this.state.openMenu === 'focal';
       var label = this.state.focalKey === 'auto' ? 'Auto' : this.state.focalKey + ' mm';
@@ -1771,72 +1798,6 @@
       );
     }
 
-    renderSampleDropdown() {
-      var open = this.state.openMenu === 'sample';
-      var self = this;
-      var selectedSample = this.state.sampleKey ? SAMPLES[this.state.sampleKey] : null;
-      // Finding #5: the chooser button shows the SELECTED type once one is
-      // picked (a visible selected state), and each row only SELECTS — it never
-      // starts an analysis.
-      var buttonLabel = selectedSample ? selectedSample.label : 'Try a sample photo';
-      var activateOnKey = function (key) {
-        return function (event) {
-          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); self.selectSample(key); }
-        };
-      };
-      return h('div', { style: DROPDOWN_WRAP_STYLE },
-        h(Hoverable, { render: function (hovered, onEnter, onLeave) {
-          return h('button', {
-            type: 'button', onClick: function (e) { self.toggleMenu('sample', e); },
-            onMouseEnter: onEnter, onMouseLeave: onLeave, style: SAMPLE_BUTTON_STYLE(hovered)
-          }, buttonLabel + ' ', h('span', { key: 'caret', style: SAMPLE_CARET_STYLE }, '▾'));
-        } }),
-        open ? h('div', { style: withMotion(SAMPLE_MENU_STYLE, this.state.reducedMotion) },
-          Object.keys(SAMPLES).map(function (key) {
-            // Finding #5: selecting a row marks it (selectSample) — it does NOT
-            // run the analysis. A selected row shows the SELECTED style so the
-            // pick is visible in the open menu too.
-            if (key === self.state.sampleKey) {
-              return h('div', { key: key, role: 'menuitem', 'aria-selected': true, style: MENU_ROW_SELECTED_STYLE },
-                h('span', { key: 'label', style: SAMPLE_ROW_LABEL_STYLE }, SAMPLES[key].label),
-                h('span', { key: 'desc', style: SAMPLE_ROW_DESC_STYLE }, SAMPLES[key].desc)
-              );
-            }
-            return h(Hoverable, { key: key, render: function (hovered, onEnter, onLeave) {
-              return h('div', {
-                onClick: function () { self.selectSample(key); }, onKeyDown: activateOnKey(key),
-                onMouseEnter: onEnter, onMouseLeave: onLeave, tabIndex: 0, role: 'menuitem',
-                style: SAMPLE_ROW_STYLE(hovered)
-              },
-                h('span', { key: 'label', style: SAMPLE_ROW_LABEL_STYLE }, SAMPLES[key].label),
-                h('span', { key: 'desc', style: SAMPLE_ROW_DESC_STYLE }, SAMPLES[key].desc)
-              );
-            } });
-          })
-        ) : null
-      );
-    }
-
-    /** Finding #5 — the explicit run affordance shown once a sample TYPE is
-        selected: the chosen filename plus an "Analyze this sample" button. The
-        paid analysis starts ONLY from this button, never from the selection
-        above — reuses the SAMPLE_BUTTON_STYLE ink pill (design tokens), the
-        same affordance weight the drop-a-file flow carries. */
-    renderSampleRunAffordance() {
-      var self = this;
-      var sample = this.state.sampleKey ? SAMPLES[this.state.sampleKey] : null;
-      if (!sample) return null;
-      return h('div', { key: 'sample-run', style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 9 } },
-        h('div', { key: 'selected', style: SAMPLE_ROW_DESC_STYLE }, 'Selected: ' + sample.filename),
-        h(Hoverable, { render: function (hovered, onEnter, onLeave) {
-          return h('button', {
-            type: 'button', onClick: self.runSelectedSample,
-            onMouseEnter: onEnter, onMouseLeave: onLeave, style: SAMPLE_BUTTON_STYLE(hovered)
-          }, 'Analyze this sample');
-        } })
-      );
-    }
-
     /** The hidden native file input (T8 §1) — the actual file-picker UI;
         opened programmatically by openFilePicker(). `accept` is a client
         hint only, not a security boundary (the backend re-validates every
@@ -1853,8 +1814,8 @@
       return h('div', { style: IDLE_CONTENT_WRAP_STYLE },
         this.renderHiddenFileInput(),
         // T8 §1: clicking the mark/drag-text opens the file picker — the
-        // dropdowns/sample button below have their own onClick and are left
-        // out of this clickable group so they don't also open the picker.
+        // dropdowns below have their own onClick and are left out of this
+        // clickable group so they don't also open the picker.
         h('div', {
           key: 'clickable-mark', onClick: this.openFilePicker,
           style: { cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 13 }
@@ -1862,12 +1823,11 @@
           h('div', { key: 'mark', style: RECORD_MARK_RING_STYLE }, h('div', { style: RECORD_MARK_DOT_STYLE })),
           h('div', { key: 'drag-text', style: DRAG_TEXT_STYLE }, 'Drag your RAW file here')
         ),
-        h('div', { key: 'shot-details', style: SHOT_DETAILS_ROW_STYLE }, this.renderFocalDropdown(), this.renderLightDropdown()),
-        h('div', { key: 'or', style: OR_TEXT_STYLE }, 'or'),
-        this.renderSampleDropdown(),
-        // Finding #5: the explicit run button appears only once a sample is
-        // selected — the analysis never auto-runs on a mere type pick.
-        this.renderSampleRunAffordance(),
+        // feature-3, T2: [Type ▾] [Focal ▾] [Light ▾] — three pre-upload
+        // shot-detail hints side by side (plan.md O1's idle-box mock). The
+        // "or"/sample-chooser UI that used to follow this row is gone
+        // entirely (operator O1 — the sample capability is removed).
+        h('div', { key: 'shot-details', style: SHOT_DETAILS_ROW_STYLE }, this.renderTypeDropdown(), this.renderFocalDropdown(), this.renderLightDropdown()),
         h('div', { key: 'format-line', style: FORMAT_LINE_STYLE }, 'NEF · CR3 · ARW · DNG — nothing leaves your device')
       );
     }

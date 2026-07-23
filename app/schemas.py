@@ -23,20 +23,25 @@ from pydantic import BaseModel, ConfigDict, Field, conint, constr
 
 FocalHint = Literal["auto", "16", "24", "35", "50", "85", "135", "200"]
 LightHint = Literal["auto", "front", "side", "back", "shade"]
+PhotoTypeHint = Literal["auto", "portrait", "scenic", "landscape"]
 
 
 class AnalyzeForm(BaseModel):
     """The optional shot-context form fields on `POST /analyze`.
 
-    Both fields default to `"auto"` (no hint) and are constrained to a fixed
-    enum — out-of-enum values are rejected by Pydantic before they can reach
-    the Claude prompt (see plan.md Threat Model validation-contracts table).
+    All three fields default to `"auto"` (no hint) and are constrained to a
+    fixed enum — out-of-enum values are rejected by Pydantic before they can
+    reach the Claude prompt (see plan.md Threat Model validation-contracts
+    table). `photo_type` is the pre-upload genre hint (feature-3): a
+    `Literal`, not free text, since the value reaches the Claude prompt and a
+    free-form string there would be a prompt-injection sink.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     focal: FocalHint = "auto"
     light: LightHint = "auto"
+    photo_type: PhotoTypeHint = "auto"
 
 
 class TextSegment(BaseModel):

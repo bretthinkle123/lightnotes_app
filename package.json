@@ -1,0 +1,12 @@
+{
+  "name": "lightnotes-e2e",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Dev-only Playwright E2E lane for LightNotes (feature-3-analysis-flow) — never bundled into the served app, does not touch the Python runtime dependency set (pyproject.toml).",
+  "scripts": {
+    "e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.61.1"
+  }
+}

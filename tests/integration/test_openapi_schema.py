@@ -110,6 +110,22 @@ def test_no_undocumented_api_routes_exist():
     )
 
 
+def test_analyze_request_body_schema_includes_photo_type():
+    """The served OpenAPI schema for `POST /analyze`'s multipart request body
+    includes the new `photo_type` field (feature-3's pre-upload genre hint)
+    — a DAST-readiness regression: a scanner configured against this schema
+    must see the field FastAPI actually validates, never a stale copy."""
+    schema = client.get("/openapi.json").json()
+
+    request_body = schema["paths"]["/analyze"]["post"]["requestBody"]
+    body_schema_ref = request_body["content"]["multipart/form-data"]["schema"]["$ref"]
+    body_schema_name = body_schema_ref.rsplit("/", 1)[-1]
+    body_schema = schema["components"]["schemas"][body_schema_name]
+
+    assert "photo_type" in body_schema["properties"]
+    assert body_schema["properties"]["photo_type"]["default"] == "auto"
+
+
 def test_every_implemented_route_has_a_response_model():
     """Every implemented route declares a typed response — proving "typed
     request/response models (no hand-drift)" rather than a bare, untyped

@@ -92,6 +92,151 @@ def test_prompt_contains_metric_numbers(monkeypatch, sample_metrics, sample_reci
     assert "lighting direction hint side" in user_prompt
 
 
+def test_prompt_carries_the_genre_phrase_for_a_non_auto_photo_type(
+    monkeypatch, sample_metrics, sample_recipe_response
+):
+    """A non-"auto" `photo_type` appears as a genre phrase in the user
+    prompt (AC3) — the value that reached `generate_analysis` from the
+    validated `AnalyzeForm.photo_type` field."""
+    captured_prompts = {}
+
+    def _capture(system_prompt, user_prompt, timeout=None):
+        captured_prompts["user"] = user_prompt
+        return sample_recipe_response
+
+    monkeypatch.setattr(recipe.anthropic_client, "generate_recipe", _capture)
+
+    recipe.generate_analysis(
+        sample_metrics, focal="auto", light="auto", filename="photo.jpg", photo_type="portrait"
+    )
+
+    assert "photo type: portrait" in captured_prompts["user"]
+
+
+@pytest.mark.parametrize("photo_type", ["scenic", "landscape"])
+def test_prompt_carries_the_genre_phrase_for_every_non_auto_photo_type(
+    monkeypatch, sample_metrics, sample_recipe_response, photo_type
+):
+    """Every non-"auto" allowlisted value (not just "portrait") reaches the
+    prompt as its own genre phrase."""
+    captured_prompts = {}
+
+    def _capture(system_prompt, user_prompt, timeout=None):
+        captured_prompts["user"] = user_prompt
+        return sample_recipe_response
+
+    monkeypatch.setattr(recipe.anthropic_client, "generate_recipe", _capture)
+
+    recipe.generate_analysis(
+        sample_metrics, focal="auto", light="auto", filename="photo.jpg", photo_type=photo_type
+    )
+
+    assert f"photo type: {photo_type}" in captured_prompts["user"]
+
+
+def test_prompt_omits_the_genre_phrase_for_auto_photo_type(
+    monkeypatch, sample_metrics, sample_recipe_response
+):
+    """`photo_type="auto"` (the default — no hint given) omits the genre
+    phrase entirely, exactly like the existing focal/light "auto" omission."""
+    captured_prompts = {}
+
+    def _capture(system_prompt, user_prompt, timeout=None):
+        captured_prompts["user"] = user_prompt
+        return sample_recipe_response
+
+    monkeypatch.setattr(recipe.anthropic_client, "generate_recipe", _capture)
+
+    recipe.generate_analysis(
+        sample_metrics, focal="auto", light="auto", filename="photo.jpg", photo_type="auto"
+    )
+
+    assert "photo type:" not in captured_prompts["user"]
+
+
+def test_describe_shot_context_all_auto_says_no_context_provided():
+    """When focal/light/photo_type are all "auto", the phrase is the
+    explicit "no shot context provided" fallback — not an empty string, and
+    not a phrase built from any of the three fields."""
+    assert recipe._describe_shot_context("auto", "auto", "auto") == "no shot context provided"
+
+
+def test_describe_shot_context_each_field_is_independently_gated_on_auto():
+    """Each of photo_type/focal/light contributes its own hint phrase
+    ONLY when that specific field is non-"auto" — setting one field must
+    not leak the others' hint phrases in, and must not suppress its own
+    hint when the OTHER two are still "auto". Pins the exact per-field
+    boundary the mutmut run flagged as under-tested (feature-3 testing
+    session)."""
+    only_photo_type = recipe._describe_shot_context("auto", "auto", "portrait")
+    assert "photo type: portrait" in only_photo_type
+    assert "focal length hint" not in only_photo_type
+    assert "lighting direction hint" not in only_photo_type
+
+    only_focal = recipe._describe_shot_context("50", "auto", "auto")
+    assert "focal length hint 50mm" in only_focal
+    assert "photo type:" not in only_focal
+    assert "lighting direction hint" not in only_focal
+
+    only_light = recipe._describe_shot_context("auto", "side", "auto")
+    assert "lighting direction hint side" in only_light
+    assert "photo type:" not in only_light
+    assert "focal length hint" not in only_light
+
+    all_three = recipe._describe_shot_context("85", "back", "landscape")
+    assert "photo type: landscape" in all_three
+    assert "focal length hint 85mm" in all_three
+    assert "lighting direction hint back" in all_three
+    # Joined with the exact "; " separator, in focal/light/photo_type-then-
+    # join order as the function builds `hints` — pins the join literal.
+    assert all_three == "photo type: landscape; focal length hint 85mm; lighting direction hint back"
+
+
+def test_generate_analysis_defaults_photo_type_to_auto_when_omitted(
+    monkeypatch, sample_metrics, sample_recipe_response
+):
+    """Callers that don't pass `photo_type` at all (e.g. the re-run path,
+    which has no stored value to recover) get the same "no hint" behavior as
+    an explicit "auto" — and the existing positional call shape
+    (`generate_analysis(metrics, focal, light, filename, timeout=...)`) still
+    works unmodified."""
+    captured_prompts = {}
+
+    def _capture(system_prompt, user_prompt, timeout=None):
+        captured_prompts["user"] = user_prompt
+        return sample_recipe_response
+
+    monkeypatch.setattr(recipe.anthropic_client, "generate_recipe", _capture)
+
+    recipe.generate_analysis(
+        sample_metrics, "auto", "auto", "photo.jpg", timeout=30.0
+    )
+
+    assert "photo type:" not in captured_prompts["user"]
+
+
+def test_system_prompt_contains_the_four_editing_style_markers():
+    """The built-in editing-style context (AC4) is present in the fixed
+    system prompt, naming each of the four vibes and what it optimizes
+    toward — independent of any particular request."""
+    assert "natural" in recipe.SYSTEM_PROMPT
+    assert "high-contrast" in recipe.SYSTEM_PROMPT
+    assert "cinematic" in recipe.SYSTEM_PROMPT
+    assert "film" in recipe.SYSTEM_PROMPT
+    # A couple of the concrete style markers named in plan.md, proving this
+    # is genuine editing intent and not just the four bare vibe names.
+    assert "teal" in recipe.SYSTEM_PROMPT
+    assert "grain" in recipe.SYSTEM_PROMPT
+
+
+def test_editing_style_context_is_a_module_constant_folded_into_system_prompt():
+    """`EDITING_STYLE_CONTEXT` is its own named constant (so it's directly
+    testable and documented as app-owned knowledge) and is actually part of
+    the fixed `SYSTEM_PROMPT` sent to Claude, not a dead, unused string."""
+    assert recipe.EDITING_STYLE_CONTEXT
+    assert recipe.EDITING_STYLE_CONTEXT in recipe.SYSTEM_PROMPT
+
+
 def test_prompt_never_contains_the_filename(monkeypatch, sample_metrics, sample_recipe_response):
     """Privacy invariant: the filename is threaded through only to populate
     AnalysisResult.file after the call — it must never appear in either
@@ -108,6 +253,34 @@ def test_prompt_never_contains_the_filename(monkeypatch, sample_metrics, sample_
     distinctive_filename = "DSC_0042_unmistakable_marker.NEF"
     recipe.generate_analysis(
         sample_metrics, focal="auto", light="auto", filename=distinctive_filename
+    )
+
+    assert distinctive_filename not in captured_prompts["system"]
+    assert distinctive_filename not in captured_prompts["user"]
+
+
+def test_prompt_never_contains_the_filename_even_with_a_photo_type_hint(
+    monkeypatch, sample_metrics, sample_recipe_response
+):
+    """The privacy invariant holds even when the new `photo_type` genre hint
+    is present — the editing-style enrichment adds only static app text, it
+    does not open a path for the filename to reach either prompt."""
+    captured_prompts = {}
+
+    def _capture(system_prompt, user_prompt, timeout=None):
+        captured_prompts["system"] = system_prompt
+        captured_prompts["user"] = user_prompt
+        return sample_recipe_response
+
+    monkeypatch.setattr(recipe.anthropic_client, "generate_recipe", _capture)
+
+    distinctive_filename = "DSC_0042_unmistakable_marker.NEF"
+    recipe.generate_analysis(
+        sample_metrics,
+        focal="auto",
+        light="auto",
+        filename=distinctive_filename,
+        photo_type="landscape",
     )
 
     assert distinctive_filename not in captured_prompts["system"]

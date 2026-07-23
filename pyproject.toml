@@ -50,7 +50,9 @@ markers = [
 # core/logic-dense modules, not glue (routes/middleware) or generated code.
 # Feature 2 added app/services/budget.py (the spend-cap reservation) as a
 # new logic-dense module; scoped here alongside Feature 1's metrics.py.
+# Feature 3 adds app/services/recipe.py's photo_type/EDITING_STYLE_CONTEXT
+# prompt-construction logic to the scope (its logic-dense module this feature).
 # Run: mutmut run  (or scope further with --paths-to-mutate on the CLI).
-source_paths = ["app/services/metrics.py", "app/services/budget.py"]
+source_paths = ["app/services/metrics.py", "app/services/budget.py", "app/services/recipe.py"]
 also_copy = ["app/"]
-pytest_add_cli_args_test_selection = ["tests/test_metrics.py", "tests/test_budget.py", "tests/integration/test_daily_cap.py"]
+pytest_add_cli_args_test_selection = ["tests/test_metrics.py", "tests/test_budget.py", "tests/integration/test_daily_cap.py", "tests/test_recipe.py", "tests/integration/test_analyze.py"]
