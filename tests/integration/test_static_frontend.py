@@ -8,34 +8,33 @@ checkpoint (plan.md/AC8 — "no JS unit lane"); this file only asserts the
 served-`/` contract: the right files are reachable, with the right
 content-types, and are the REAL ported artifacts (not the T5 placeholder).
 
-T8 adds the bundled-sample-serving contract (AC9): the three sample JPEGs
-`app.js`'s sample dropdown fetches as a Blob and posts through the real
-`/analyze` path must themselves be served correctly AND be genuinely
-decodable images — a corrupt or non-JPEG "sample" would make AC9's frontend
-routing claim (real analyzer, not a mock) vacuous even though it would still
-serve *some* 200 response.
-
 T10 adds the auth-shell contract (AC36): the vendored Firebase compat SDK
 is served/checksummed the same way React is; the `app.js:1190` "No account,
 no upload" copy is replaced; every backend call attaches
 `Authorization: Bearer`; and the ported SCREEN-1/2/3 + the generative
 aperture-lens background are NOT regressed by the new auth wiring (the
 design-spec's non-regressable list, `.pipeline/design-spec.md` §6).
+
+feature-3-analysis-flow, T2 adds the photo-type hint pill contract (AC1,
+AC5) and asserts the "Try a sample photo" capability's full removal (AC6,
+operator O1): the bundled sample JPEGs are gone (`/static/samples/*` now
+404s) and no sample code path (`SAMPLES`/`selectSample`/`runSelectedSample`/
+`renderSampleDropdown`/`renderSampleRunAffordance`) remains in `app.js`. The
+T8-era `test_sample_photo_is_served_*`/`test_sample_photo_is_a_genuinely_
+decodable_jpeg` tests (bundled-sample-serving contract) and the T8-era
+`test_sample_type_selection_never_auto_runs_a_paid_analysis` (sample-gating
+marker) are removed along with the capability they asserted.
 """
 
 import hashlib
-from io import BytesIO
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
 
 from app.main import app
 
 client = TestClient(app)
-
-SAMPLE_FILENAMES = ["portrait.jpg", "scenic.jpg", "landscape.jpg"]
 
 VENDOR_DIR = Path(__file__).resolve().parents[2] / "app" / "static" / "vendor"
 VENDORED_JS_FILENAMES = [
@@ -105,32 +104,22 @@ def test_vendored_react_dom_is_served_with_a_javascript_content_type():
     assert "createRoot" in response.text
 
 
-@pytest.mark.parametrize("filename", SAMPLE_FILENAMES)
-def test_sample_photo_is_served_with_a_jpeg_content_type(filename):
-    """Each bundled sample (app.js's `SAMPLES` dropdown fetches these by URL,
-    T8/AC9) is reachable at its documented `/static/samples/` path with a
-    real JPEG content-type."""
+# ---------------------------------------------------------------------------
+# feature-3, T2 — the "Try a sample photo" capability is fully removed
+# (AC6, operator O1): the three bundled JPEGs are deleted, so their old URL
+# now 404s (the app never claims to serve something it can't).
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("filename", ["portrait.jpg", "scenic.jpg", "landscape.jpg"])
+def test_removed_sample_assets_now_404(filename):
+    """AC6: the three bundled sample JPEGs no longer exist on disk, so a
+    request to their old `/static/samples/` path 404s — the intended, tested
+    outcome of removing the capability (plan.md Frontend §2), not a stale
+    dangling reference."""
     response = client.get(f"/static/samples/{filename}")
 
-    assert response.status_code == 200
-    assert "image/jpeg" in response.headers["content-type"]
-
-
-@pytest.mark.parametrize("filename", SAMPLE_FILENAMES)
-def test_sample_photo_is_a_genuinely_decodable_jpeg(filename):
-    """Each sample must survive a REAL decode (Pillow, the same library
-    `app/services/decode.py` uses for the raster path) — AC9's promise that
-    a sample pick exercises the real analyzer is only meaningful if the
-    bundled bytes are a real, decodable image, not a corrupt/mislabeled
-    file that happens to 200."""
-    response = client.get(f"/static/samples/{filename}")
-
-    image = Image.open(BytesIO(response.content))
-    image.load()  # forces the actual pixel decode, not just header parsing
-
-    assert image.format == "JPEG"
-    assert image.width > 0
-    assert image.height > 0
+    assert response.status_code == 404
 
 
 # ---------------------------------------------------------------------------
@@ -435,6 +424,46 @@ def test_analyze_completion_is_gated_on_response_and_min_animation_not_visibilit
     assert "visibilitychange" not in body
 
 
+def test_finalize_commit_is_hardened_with_macrotask_flushsync_and_ticker_backstop():
+    """feature-3, T4: defense-in-depth for the UNCONFIRMED "React scheduler
+    defers a promise-continuation setState under animation load" mechanism
+    (plan.md Frontend §4; `.pipeline/debug-notes.md`'s 2026-07-22 T3/T4
+    entries record that three tested repro conditions found no evidence this
+    was ever actually needed under Playwright/Chromium — applied anyway
+    since it costs nothing and directly targets the theorized mechanism).
+
+    The finalizing commit is delivered on its OWN macrotask (never
+    synchronously inside whichever continuation called `_tryFinalizeAnalysis`)
+    and forced through immediately via `ReactDOM.flushSync`. The 750ms status
+    ticker ALSO re-checks the gate as a bounded self-heal backstop — but
+    finding #3's "never depend on the ticker" invariant still holds: the
+    ticker's OWN interval body still advances `step` unconditionally first
+    (the primary, pre-existing behavior), and the backstop call is a no-op
+    unless the primary triggers (the macrotask timer / fetch continuation)
+    already failed to finalize.
+
+    Source-level structural proof (no JS unit lane)."""
+    body = client.get("/static/app.js").text
+
+    # The commit is deferred onto its own macrotask...
+    assert "this._finalizeCommitTimer = setTimeout(function () {" in body
+    # ...and forced through via flushSync, not left to ambient scheduling.
+    assert "ReactDOM.flushSync(function () { self._advanceToResults(result); });" in body
+    # The deferred timer is torn down on unmount, matching every other timer
+    # this component owns (belt-and-suspenders — componentWillUnmount already
+    # clears _minAnimationTimer via _clearAnalyzePending()).
+    assert "clearTimeout(this._finalizeCommitTimer)" in body
+    # The ticker backstop re-checks the SAME gate function on its existing
+    # 750ms cadence, strictly AFTER its pre-existing `step` advance (the
+    # backstop augments the ticker, it doesn't replace or precede the
+    # ticker's own unrelated job).
+    ticker_start = body.index("this._statusTicker = setInterval(function () {")
+    ticker_body = body[ticker_start:ticker_start + 600]
+    step_advance_index = ticker_body.index("step: (s.step + 1) % STATUS.length")
+    backstop_call_index = ticker_body.index("self._tryFinalizeAnalysis();")
+    assert step_advance_index < backstop_call_index
+
+
 def test_backend_fetches_have_abort_timeouts_with_a_server_not_responding_message():
     """Finding #4: a request to a dead-but-accepting port (a WSL relay that
     ACKs but never answers) hung forever with an empty console. Every backend
@@ -464,27 +493,93 @@ def test_backend_fetches_have_abort_timeouts_with_a_server_not_responding_messag
     assert "isn’t responding" in body
 
 
-def test_sample_type_selection_never_auto_runs_a_paid_analysis():
-    """Finding #5 (UX): selecting a picture TYPE from the sample chooser must
-    only SELECT it (visible selected state + filename shown + state updated) —
-    the paid analysis runs only from an explicit user action (the "Analyze this
-    sample" button), matching the drop-a-file flow. A mere type/sample
-    selection must never start a Claude call.
+# ---------------------------------------------------------------------------
+# feature-3, T2 — the photo-type hint pill (AC1, AC5) and the full removal
+# of the "Try a sample photo" capability (AC6, operator O1).
+# ---------------------------------------------------------------------------
 
-    Source-level structural proof (no JS unit lane)."""
+
+def test_photo_type_bank_and_pill_exist():
+    """AC1/AC5: the `PHOTO_TYPES` data bank (auto/portrait/scenic/landscape,
+    matching `app/schemas.py::PhotoTypeHint`'s allowlist) and the new
+    `[Type ▾]` shot-detail pill (`renderTypeDropdown`) exist, reusing the
+    SAME CMP-7 pattern (`SHOT_DETAIL_BUTTON_STYLE`) the existing Focal/Light
+    pills use — a third pill, not a new visual primitive."""
     body = client.get("/static/app.js").text
 
-    # A sample row / keyboard-activate only SELECTS (selectSample) — never runs.
-    assert "selectSample = " in body
-    assert "self.selectSample(key)" in body
-    # A separate, explicit run affordance is the ONLY sample path to runAnalysis.
-    assert "runSelectedSample = " in body
-    assert "renderSampleRunAffordance" in body
-    assert "Analyze this sample" in body
-    assert "onClick: self.runSelectedSample" in body
-    # The selected type is visibly reflected (selected state + filename shown).
-    assert "'Selected: ' + sample.filename" in body
-    # The old immediate-run-on-select wiring is gone: no sample row onClick
-    # calls an analyze runner, and no `self.analyze(` call site remains.
-    assert "onClick: function () { self.analyze(key); }" not in body
-    assert "self.analyze(key)" not in body
+    assert "var PHOTO_TYPES = [" in body
+    assert "{ k: 'auto', label: 'Auto · from photo' }" in body
+    assert "{ k: 'portrait', label: 'Portrait' }" in body
+    assert "{ k: 'scenic', label: 'Scenic' }" in body
+    assert "{ k: 'landscape', label: 'Landscape' }" in body
+    assert "renderTypeDropdown" in body
+    assert "SHOT_DETAIL_BUTTON_STYLE" in body
+    # Idle box renders the three pills together, Type first.
+    assert "this.renderTypeDropdown(), this.renderFocalDropdown(), this.renderLightDropdown()" in body
+
+
+def test_photo_type_selection_only_sets_state_never_runs_analysis():
+    """AC1: picking a photo-type hint ONLY sets `state.photoType` and closes
+    the menu — no `runAnalysis`/`fetch` call site exists on that path. A mere
+    hint pick must spend no money."""
+    body = client.get("/static/app.js").text
+
+    assert "self.setState({ photoType: option.k, openMenu: null })" in body
+    # The type-select handler's row-click closure is the ONLY thing wired to
+    # PHOTO_TYPES.map — no runAnalysis/fetch call appears in that closure.
+    type_dropdown_start = body.index("renderTypeDropdown() {")
+    type_dropdown_end = body.index("renderFocalDropdown() {")
+    type_dropdown_body = body[type_dropdown_start:type_dropdown_end]
+    assert "runAnalysis" not in type_dropdown_body
+    assert "fetch(" not in type_dropdown_body
+
+
+def test_run_analysis_appends_photo_type_for_both_real_upload_paths():
+    """AC5: `runAnalysis` appends `photo_type` to the outgoing FormData, and
+    BOTH real-upload entry paths (`handleDrop`/`handleFileInputChange`) pass
+    `this.state.photoType` through as `shotContext.photoType` — the only two
+    call sites now that the old sample-run call site is gone."""
+    body = client.get("/static/app.js").text
+
+    assert "formData.append('photo_type', shotContext.photoType)" in body
+    assert (
+        "this.runAnalysis(file, { focal: this.state.focalKey, light: this.state.lightKey, photoType: this.state.photoType })"
+        in body
+    )
+    # Exactly two call sites carry photoType through (handleDrop, handleFileInputChange).
+    assert body.count("photoType: this.state.photoType }") == 2
+
+
+def test_sample_capability_is_fully_removed_from_app_js():
+    """AC6 (operator O1): the ENTIRE "Try a sample photo" capability is
+    gone — no `SAMPLES` data bank declaration, no `selectSample`/
+    `runSelectedSample` function definitions, no `renderSampleDropdown`/
+    `renderSampleRunAffordance` render-function definitions, no `curSample()`
+    helper definition, and no `sampleKey` state field anywhere in the served
+    app.js. Checks actual declarations/usages (not bare substrings) so this
+    doesn't spuriously fail on this file's own historical/explanatory
+    comments documenting the removal — code-standards' "comment the why"
+    legitimately names a removed identifier without resurrecting it."""
+    body = client.get("/static/app.js").text
+
+    for removed_declaration in (
+        "var SAMPLES = {",
+        "SAMPLES[",
+        "selectSample = (",
+        "self.selectSample(",
+        "runSelectedSample = (",
+        "self.runSelectedSample",
+        "renderSampleDropdown() {",
+        "this.renderSampleDropdown()",
+        "renderSampleRunAffordance() {",
+        "this.renderSampleRunAffordance()",
+        "curSample() {",
+        "this.curSample()",
+        "sampleKey:",
+        "state.sampleKey",
+    ):
+        assert removed_declaration not in body, (
+            f"{removed_declaration!r} still present in app.js — sample capability not fully removed"
+        )
+    # The old dropdown's visible button copy must not render anywhere either.
+    assert "'Try a sample photo'" not in body

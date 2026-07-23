@@ -130,7 +130,7 @@ flowchart TD
   user -- HTTP GET / --> ui
   ui -- "GET /health (no key/auth needed)" --> health
   ui -- "sign in (idToken)" --> emulator
-  ui -- "multipart: file + focal + light, Authorization: Bearer idToken" --> analyze
+  ui -- "multipart: file + focal + light + photo_type, Authorization: Bearer idToken" --> analyze
   analyze -- verify token --> auth
   auth -- "aud/iss/exp checked (emulator: signature NOT verified — 9.2.1, waived)" --> emulator
   analyze -- "principal (uid)" --> quota
@@ -139,7 +139,7 @@ flowchart TD
   metrics -- "numbers only" --> recipe
   secrets -- "ANTHROPIC_API_KEY" --> recipe
   recipe -- "reserve one call" --> budget
-  recipe -- "metrics + allowlisted shot context (TLS)" --> anthropic
+  recipe -- "metrics + allowlisted shot context incl. photo_type (TLS)" --> anthropic
   anthropic -- "structured 4-vibe recipe (one call)" --> recipe
   recipe -- AnalysisResult --> analyze
   analyze -- "write blob (owner_uid, photo_id)" --> blobs
@@ -149,10 +149,14 @@ flowchart TD
 ```
 
 **Privacy property (stated in the plan, verified by security):** only the four
-derived metrics and the allowlisted `focal`/`light` enums cross the outbound
-boundary to Claude — the image bytes and the raw filename never do. The filename is
-used solely for the header echo in the response, sanitized to an anchored charset
-before it ever reaches the client or a log line.
+derived metrics and the allowlisted `focal`/`light`/`photo_type` enums cross the
+outbound boundary to Claude — the image bytes and the raw filename never do. The
+filename is used solely for the header echo in the response, sanitized to an
+anchored charset before it ever reaches the client or a log line. `photo_type`
+(feature-3, `app/schemas.py::PhotoTypeHint`) is request-scoped only — it is threaded
+into `app/services/recipe.py::_build_user_prompt`/`_describe_shot_context` and the
+Claude call, but never written to `photosdb`; a re-run (`app/services/rerun.py`) has
+no stored `photo_type` to recover and always falls back to `"auto"`.
 
 ### Photo history, re-run, and delete (Feature 2)
 

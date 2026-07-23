@@ -37,9 +37,11 @@ app.include_router(photos.router)
 app.include_router(account.router)
 
 # Mounted after the API routes so /static/* asset requests never shadow
-# them; the frontend task (a later task, see tasks.md) populates this
-# directory with the real ported design (index.html, app.js, vendor/,
-# samples/) — the placeholder shipped in Feature 1 still serves today.
+# them. Serves the real ported design (index.html, app.js, vendor/) — the
+# "Try a sample photo" capability (and its bundled samples/ directory) was
+# removed entirely in feature-3 (operator O1): a user gets feedback by
+# uploading their own photo, so /static/samples/* now 404s, which is the
+# intended, tested outcome (AC6).
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 

@@ -58,15 +58,15 @@ def _reject_unknown_query_params(request: Request) -> None:
     )
 
 
-def _validate_shot_context(focal: str, light: str) -> AnalyzeForm:
-    """Constrain the optional `focal`/`light` form fields to their anchored
-    allowlists (app/schemas.py's `Literal` enums) before either value can
-    reach the Claude prompt — the STRIDE Tampering (prompt-injection)
+def _validate_shot_context(focal: str, light: str, photo_type: str) -> AnalyzeForm:
+    """Constrain the optional `focal`/`light`/`photo_type` form fields to
+    their anchored allowlists (app/schemas.py's `Literal` enums) before any
+    value can reach the Claude prompt — the STRIDE Tampering (prompt-injection)
     mitigation. An out-of-enum value (including an injection-shaped string)
     raises the same 422 envelope FastAPI's own request validation uses.
     """
     try:
-        return AnalyzeForm(focal=focal, light=light)
+        return AnalyzeForm(focal=focal, light=light, photo_type=photo_type)
     except ValidationError as error:
         raise RequestValidationError(error.errors()) from error
 
@@ -138,6 +138,7 @@ async def analyze(
     file: UploadFile = File(...),
     focal: str = Form("auto"),
     light: str = Form("auto"),
+    photo_type: str = Form("auto"),
 ) -> AnalysisResult:
     """Decode an uploaded photo, compute its metrics locally, get a single
     Claude-generated four-vibe recipe, persist it, and return it.
@@ -153,12 +154,14 @@ async def analyze(
         file: The uploaded image (RAW NEF/CR3/ARW/DNG or JPEG/PNG).
         focal: Optional allowlisted focal-length hint, default "auto".
         light: Optional allowlisted lighting-direction hint, default "auto".
+        photo_type: Optional allowlisted photo-genre hint, default "auto"
+            (feature-3's pre-upload `[Type ▾]` pill).
 
     Returns:
         The assembled AnalysisResult (four vibes + server-controlled file/date).
     """
     _reject_unknown_query_params(request)
-    shot_context = _validate_shot_context(focal, light)
+    shot_context = _validate_shot_context(focal, light, photo_type)
 
     image_bytes = await read_upload_within_cap(file)
     display_filename = sanitize_filename(file.filename)
@@ -168,7 +171,13 @@ async def analyze(
 
     decoded = decode_image(image_bytes, file.filename or "")
     metrics = compute_metrics(decoded.rgb)
-    result = generate_analysis(metrics, shot_context.focal, shot_context.light, display_filename)
+    result = generate_analysis(
+        metrics,
+        shot_context.focal,
+        shot_context.light,
+        display_filename,
+        photo_type=shot_context.photo_type,
+    )
 
     _persist_or_rollback(
         claims.uid,

@@ -3,11 +3,18 @@
 LightNotes turns a photo into a friendly, Lightroom-ready editing recipe. Upload a
 RAW (NEF/CR3/ARW/DNG) or JPEG/PNG photo, and the app computes four objective metrics
 **locally** (exposure, contrast, white balance, sharpness), sends only those derived
-numbers — never the image bytes — to Claude, and gets back a single structured
-response containing **four "vibe" re-voicings** of the same analysis (Natural, High
-contrast, Cinematic, Film · vintage), rendered as a letter from a patient photography
-teacher. Picking a vibe tab just re-reads that one response — it never re-runs
-metrics or re-calls the backend.
+numbers — plus your optional shot-detail hints (focal length, lighting direction,
+and photo type) — never the image bytes — to Claude, and gets back a single
+structured response containing **four "vibe" re-voicings** of the same analysis
+(Natural, High contrast, Cinematic, Film · vintage), rendered as a letter from a
+patient photography teacher. Picking a vibe tab just re-reads that one response — it
+never re-runs metrics or re-calls the backend.
+
+Before you upload, three optional pre-upload hints sit above the drop zone —
+`[Type ▾] [Focal ▾] [Light ▾]`. `[Type ▾]` (portrait / scenic / landscape / auto)
+tells Claude the genre of the shot; picking one only sets that hint locally and
+closes the menu — it never starts an analysis or spends anything on its own. All
+three hints are sent along with your actual upload once you drop or pick a file.
 
 The single-page frontend is a build-free, vendored-React static bundle served
 directly by the backend (no Node toolchain, no separate frontend deploy).
@@ -71,9 +78,9 @@ The app is served at `http://localhost:8000/` (the static UI) with the API at
 — only `/analyze` and the `/api/*` routes have real dependencies (a signed-in user via the
 emulator, and `/analyze`/re-run additionally need the Claude key).
 
-Three synthetic sample photos are bundled at `app/static/samples/` (see
-`app/static/README.md`) so the "Try a sample photo" flow works out of the box
-without a real photo on hand.
+There is no bundled sample photo to try — drop or pick your own RAW/JPEG/PNG file to
+see a real analysis (the "Try a sample photo" chooser from an earlier iteration was
+removed; see *Scope & design decisions* below).
 
 **Resetting your local data:** delete the `var/` directory (`rm -rf var/`) to wipe every
 stored photo, result, and the daily-call counter — the app recreates it on next use. There
@@ -87,6 +94,32 @@ is no other reset mechanism (no migration tool; see *Scope & design decisions* b
 
 CI (`.github/workflows/pipeline-ci.yml`) runs the identical `import app.main` +
 `pytest --cov=app --cov-fail-under=80` command that gates merges.
+
+### End-to-end (browser) tests
+
+A real-browser (Playwright) lane covers the one class of defect the pytest suite
+structurally cannot — a runtime handoff under real browser timing/animation load, not
+just the shape of the code that's supposed to handle it. It stubs only the two things
+outside this app's own control (the Firebase Auth SDK and the `/analyze` network call)
+and drives the real, unmodified frontend against a real `uvicorn` process; it needs
+neither the auth emulator nor a paid Claude key.
+
+One-time setup:
+
+```bash
+npm install                        # installs the pinned @playwright/test 1.61.1
+npx playwright install chromium    # downloads the Chromium browser binary
+```
+
+Then, any time:
+
+```bash
+make e2e
+```
+
+This lane is not yet wired into the CI merge gate (a deliberate, deferred follow-up —
+running a real browser in CI needs Node + browser binaries in the runner); run it
+locally before merging a frontend change that touches the analyze flow.
 
 ## Deploy
 
@@ -133,6 +166,24 @@ on localhost. Decisions recorded here so future revisits are cheap.
   retention policies, and scheduled data purges. Those exist to serve real data subjects;
   this simulation has none. _Future:_ they'd become real requirements only if this were
   ever shipped.
+
+## Scope & design decisions (Feature 3 — photo-type hint + sample removal)
+
+- **Deviation from the original design source (operator-directed).** The Claude Design
+  export under `design/` originally had the sample-photo dropdown *trigger an analysis*
+  on row-select. The operator directed two changes instead: (1) the pre-upload
+  `[Type ▾]` hint is a separate pill next to `[Focal ▾] [Light ▾]` — picking a row only
+  sets local state and never starts an analysis; (2) the "Try a sample photo" capability
+  (the dropdown, the bundled sample assets, and the code that drove it) is **removed
+  entirely** — a user gets feedback by uploading their own photo. See
+  `CLAUDE.md`'s "Frontend design source" for the same note where the design source is
+  cited, and `app/static/README.md` for the pill's implementation details.
+- **`photo_type` is request-scoped, never stored.** The hint flows client → `/analyze` →
+  the Claude prompt and is discarded — there is no new database column, and a re-run of
+  a stored photo (which has no `photo_type` to recover) always uses `auto`.
+- **Local upload/run path is unchanged.** This feature's scope is limited to the sample
+  path and the completion handoff — dropping or picking your own RAW/JPEG/PNG file works
+  exactly as it did before this feature (only the "try a sample" shortcut is gone).
 
 ## Contributing
 
