@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-07-23T22:12:10Z",
+  "generated_at": "2026-07-23T22:27:22Z",
   "assurance": "standard",
   "stages": {
     "debugging": {
@@ -12,7 +12,7 @@
       "last_status": "pass"
     },
     "deployment": {
-      "invocations": 8,
+      "invocations": 9,
       "attempts_max": 5,
       "caps": 0,
       "models": [
@@ -30,7 +30,7 @@
       "last_status": "pass"
     },
     "documentation": {
-      "invocations": 8,
+      "invocations": 9,
       "attempts_max": 6,
       "caps": 3,
       "models": [
@@ -85,7 +85,7 @@
     }
   },
   "totals": {
-    "log_lines": 111,
+    "log_lines": 113,
     "capped_lines": 21,
     "loop_cap_events": 2,
     "suspected_underlog": 0
@@ -96,7 +96,7 @@
   ],
   "first_pass_clean": false,
   "post_deploy_remediation": {
-    "lines": 75,
+    "lines": 77,
     "caps": 18,
     "branches": [
       "feature-2-accounts-photo-history",
