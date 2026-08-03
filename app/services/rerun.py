@@ -20,6 +20,15 @@ chokepoint). The daily call-budget cap is therefore inherited automatically
 (AC9): a re-run reserves against the exact same counter `/analyze` does,
 with no second reservation call site for AC37's tree-scan to ever need to
 know about.
+
+**Full-resolution sharpness/clipping, inherited for free (plan.md Part 3).**
+This module re-decodes the stored blob on every re-run rather than replaying
+persisted metrics (`ImageMetrics` has never been persisted — ledger row 24).
+Because `decode_image` now measures sharpness/clipping on full-resolution
+pixels before its downscale runs, re-running a photo analysed BEFORE this
+feature shipped recomputes those two figures the new way automatically, with
+no migration and no special-casing here — `compute_metrics(decoded.rgb,
+full_res=decoded.full_res)` below is identical to `/analyze`'s call.
 """
 
 import time
@@ -96,7 +105,7 @@ def rerun_analysis(
             raise RerunFailed("the stored photo could not be read") from error
 
         decoded = decode_image(image_bytes, f"stored.{extension}")
-        metrics = compute_metrics(decoded.rgb)
+        metrics = compute_metrics(decoded.rgb, full_res=decoded.full_res)
         result = generate_analysis(
             metrics, focal, light, display_filename, timeout=RERUN_TIMEOUT_SECONDS
         )

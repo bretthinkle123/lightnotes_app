@@ -93,6 +93,56 @@ def test_readme_documents_run_path_and_byo_key():
     assert "unencrypted" in readme.lower()
 
 
+_LIVE_MODEL_DOCS = ("README.md", "system_architecture.md", "app/services/README.md")
+
+
+def test_live_docs_name_the_current_model():
+    """AC5: every LIVE doc naming the Claude model says claude-sonnet-5 and no
+    longer mentions claude-opus-4-8 — README.md's "External integration" line,
+    system_architecture.md's prose (x2) and Mermaid node label, and
+    app/services/README.md's anthropic_client.py row."""
+    for relative_path in _LIVE_MODEL_DOCS:
+        text = (REPO_ROOT / relative_path).read_text()
+        assert "claude-sonnet-5" in text, f"{relative_path} must name the current model"
+        assert "claude-opus-4-8" not in text, f"{relative_path} must not still cite the retired model"
+
+
+def test_decisions_history_is_not_rewritten():
+    """Companion to the doc-sync check above: docs/decisions/** is a historical
+    record of shipped features and must be left alone by a later model swap.
+    Made real, not nominal — this walks the actual committed decision files and
+    fails if claude-opus-4-8 has been silently scrubbed from any of them."""
+    decisions_dir = REPO_ROOT / "docs" / "decisions"
+    decision_files = sorted(decisions_dir.rglob("*.md"))
+    assert decision_files, "expected at least one committed decision record under docs/decisions/"
+
+    files_still_citing_opus = [
+        path.relative_to(REPO_ROOT)
+        for path in decision_files
+        if "claude-opus-4-8" in path.read_text()
+    ]
+    assert files_still_citing_opus, (
+        "expected at least one docs/decisions/** file to still cite claude-opus-4-8 — "
+        "if none do, history may have been rewritten by the model swap"
+    )
+    # The specific feature-1 decision record the plan names as the historical
+    # source of truth for the original model choice.
+    feature_1_plan = decisions_dir / "feature-1-core-flow-ui" / "plan.md"
+    assert feature_1_plan.exists()
+    assert "claude-opus-4-8" in feature_1_plan.read_text()
+
+
+def test_claude_md_drops_the_dangling_pipeline_citation():
+    """CLAUDE.md's feature-3 deviation note cited `.pipeline/interventions.md`,
+    but `.pipeline/` is gitignored and empty in any fresh clone. The dangling
+    citation is dropped; the still-committed README.md pointer stays."""
+    claude_md = (REPO_ROOT / "CLAUDE.md").read_text()
+
+    assert ".pipeline/interventions.md" not in claude_md
+    assert "feature-3 deviation (operator-directed)" in claude_md
+    assert 'Scope & design decisions (Feature 3' in claude_md
+
+
 def test_makefile_pins_firebase_tools_version():
     """AC33/O2: `make auth` invokes an EXACT `firebase-tools@MAJOR.MINOR.PATCH`
     — never a bare, floating `npx -y firebase-tools` — so clone-and-run stays

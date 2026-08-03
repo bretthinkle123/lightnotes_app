@@ -27,12 +27,16 @@ marker) are removed along with the capability they asserted.
 """
 
 import hashlib
+import re
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.services.metrics import ImageMetrics
+from app.services.recipe import _build_user_prompt
 
 client = TestClient(app)
 
@@ -383,7 +387,9 @@ def test_screen_1_2_3_and_the_generative_background_are_not_regressed():
         assert marker in body, f"background marker {marker!r} missing — background may have regressed"
 
     # SCREEN-1/2/3 — the pre-existing analyze state machine, untouched by the new view machine.
-    for marker in ("renderHomeAndAnalyzing", "renderResults", "renderLetter", "recipeText", "STATUS.length"):
+    # T8 swapped the cycling `STATUS.length` counter marker for the static panel's own
+    # non-regressable anchor (renderAnalyzingBoxContent itself, since the counter is gone).
+    for marker in ("renderHomeAndAnalyzing", "renderResults", "renderLetter", "recipeText", "renderAnalyzingBoxContent"):
         assert marker in body, f"SCREEN-1/2/3 marker {marker!r} missing — analyze flow may have regressed"
 
     for stage_value in ("stage: 'idle'", "'analyzing'", "'done'", "'error'"):
@@ -434,13 +440,16 @@ def test_finalize_commit_is_hardened_with_macrotask_flushsync_and_ticker_backsto
 
     The finalizing commit is delivered on its OWN macrotask (never
     synchronously inside whichever continuation called `_tryFinalizeAnalysis`)
-    and forced through immediately via `ReactDOM.flushSync`. The 750ms status
-    ticker ALSO re-checks the gate as a bounded self-heal backstop — but
-    finding #3's "never depend on the ticker" invariant still holds: the
-    ticker's OWN interval body still advances `step` unconditionally first
-    (the primary, pre-existing behavior), and the backstop call is a no-op
-    unless the primary triggers (the macrotask timer / fetch continuation)
-    already failed to finalize.
+    and forced through immediately via `ReactDOM.flushSync`. The 750ms
+    interval (T8: renamed `_analyzeBackstopTicker`, no longer a text ticker —
+    see AC6/AC7) ALSO re-checks the gate as a bounded self-heal backstop —
+    this is the property that MUST survive T8's removal of the cycling status
+    text: the interval keeps calling `_tryFinalizeAnalysis()` on its existing
+    750ms cadence regardless of the fact that it no longer advances any
+    display state first. (Pre-T8 this test asserted the advance happened
+    BEFORE the backstop call; that ordering is meaningless once the advance
+    is gone, so it is replaced here — not dropped — by asserting the backstop
+    call itself is still present and reachable.)
 
     Source-level structural proof (no JS unit lane)."""
     body = client.get("/static/app.js").text
@@ -453,15 +462,23 @@ def test_finalize_commit_is_hardened_with_macrotask_flushsync_and_ticker_backsto
     # this component owns (belt-and-suspenders — componentWillUnmount already
     # clears _minAnimationTimer via _clearAnalyzePending()).
     assert "clearTimeout(this._finalizeCommitTimer)" in body
-    # The ticker backstop re-checks the SAME gate function on its existing
-    # 750ms cadence, strictly AFTER its pre-existing `step` advance (the
-    # backstop augments the ticker, it doesn't replace or precede the
-    # ticker's own unrelated job).
-    ticker_start = body.index("this._statusTicker = setInterval(function () {")
+    # AC8 — the backstop interval survives T8 intact: still a 750ms
+    # setInterval, still gated on `stage === 'analyzing'`, and its body still
+    # calls the SAME gate function the primary triggers use.
+    assert "this._analyzeBackstopTicker = setInterval(function () {" in body
+    ticker_start = body.index("this._analyzeBackstopTicker = setInterval(function () {")
     ticker_body = body[ticker_start:ticker_start + 600]
-    step_advance_index = ticker_body.index("step: (s.step + 1) % STATUS.length")
-    backstop_call_index = ticker_body.index("self._tryFinalizeAnalysis();")
-    assert step_advance_index < backstop_call_index
+    assert "if (self.state.stage !== 'analyzing') return;" in ticker_body
+    assert "self._tryFinalizeAnalysis();" in ticker_body
+    assert ticker_body.rstrip().endswith("}, 750);") or ", 750);" in ticker_body
+    # ...and it is still cleared on unmount, under its new name.
+    assert "clearInterval(this._analyzeBackstopTicker);" in body
+    # The property this whole test guards against regressing: T8 must remove
+    # ONLY the setState that advanced `step` — never the interval, never the
+    # backstop call. Both the old ticker name and the old text-advance are
+    # gone for good.
+    assert "this._statusTicker" not in body
+    assert "step: (s.step + 1)" not in body
 
 
 def test_backend_fetches_have_abort_timeouts_with_a_server_not_responding_message():
@@ -583,3 +600,264 @@ def test_sample_capability_is_fully_removed_from_app_js():
         )
     # The old dropdown's visible button copy must not render anywhere either.
     assert "'Try a sample photo'" not in body
+
+
+# ---------------------------------------------------------------------------
+# feature-4, T7 — the shared session-reset factory (AC13/AC14, finding-ledger
+# row 25 folded in) and the displayFileName clamp (AC28), ahead of T8's panel
+# work that will render pendingFileName through it.
+# ---------------------------------------------------------------------------
+
+
+def _object_literal_keys(text: str) -> set[str]:
+    """Parse the top-level `key:`-style identifier keys out of a JS object
+    literal fragment (e.g. `{ user: null, view: 'signin' }`) — a structural
+    parse of the actual keys present, not a substring/membership check
+    against a hand-picked list, so a field silently added to one reset site
+    and not the other is caught by set comparison rather than by luck."""
+    return set(re.findall(r"([A-Za-z_$][A-Za-z0-9_$]*)\s*:", text))
+
+
+def _extract_balanced_braces(text: str, open_brace_index: int) -> str:
+    """Return the `{...}` substring starting at `open_brace_index` (which
+    must point at an opening brace), matching braces by depth so a nested
+    literal can never truncate the extraction early."""
+    assert text[open_brace_index] == "{", "open_brace_index must point at '{'"
+    depth = 0
+    for index in range(open_brace_index, len(text)):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_brace_index : index + 1]
+    raise ValueError("no matching closing brace found")
+
+
+def test_session_reset_is_a_single_shared_constant():
+    """AC13/AC14 (finding-ledger row 25, folded in): one initialSessionState()
+    factory is the SOLE source of session-scoped initial values, spread by
+    BOTH the constructor initializer and the sign-out branch of the
+    onAuthStateChanged handler — never two independently-maintained field
+    lists that can drift apart again the way `pendingFileName`/`vibe`/
+    `signIdx` used to (they survived sign-out into the next sign-in, possibly
+    a different account on a shared machine).
+
+    Structural, not nominal: parses the ACTUAL object-literal keys out of the
+    source via a balanced-brace extraction + regex key scan, rather than
+    checking that today's field names happen to appear as substrings — a
+    future field added to the factory but duplicated (or omitted) at a call
+    site fails this test by a real set-membership/equality check, not by
+    coincidence."""
+    body = client.get("/static/app.js").text
+
+    # The factory is defined exactly once, as a plain object-returning function.
+    assert body.count("function initialSessionState() {") == 1
+    factory_def_index = body.index("function initialSessionState() {")
+    factory_return_index = body.index("return", factory_def_index)
+    factory_brace_index = body.index("{", factory_return_index)
+    factory_literal = _extract_balanced_braces(body, factory_brace_index)
+    factory_fields = _object_literal_keys(factory_literal)
+
+    # The three ledger-named fields that used to drift (row 25) are inside it.
+    ledger_named_fields = {"pendingFileName", "vibe", "signIdx"}
+    missing_ledger_fields = ledger_named_fields - factory_fields
+    assert not missing_ledger_fields, (
+        f"{missing_ledger_fields} missing from initialSessionState() — the exact "
+        "drift finding-ledger row 25 describes"
+    )
+
+    # BOTH call sites spread the SAME factory via Object.assign — not two
+    # independently-maintained object literals.
+    call_site_marker = "Object.assign(initialSessionState(), "
+    call_site_count = body.count(call_site_marker)
+    assert call_site_count == 2, (
+        f"expected exactly two call sites (constructor initializer, sign-out "
+        f"branch) spreading initialSessionState() via Object.assign, found {call_site_count}"
+    )
+    assert "this.state = " + call_site_marker in body, "constructor initializer must spread the factory"
+    assert "self.setState(" + call_site_marker in body, "sign-out branch must spread the factory"
+
+    # The sign-out branch's extras are EXACTLY {user, view} — a structural
+    # parse of that one call site's own extras literal, not a guess.
+    sign_out_call_index = body.index("self.setState(" + call_site_marker)
+    sign_out_extras_brace_index = body.index("{", sign_out_call_index + len("self.setState(" + call_site_marker))
+    sign_out_extras_literal = _extract_balanced_braces(body, sign_out_extras_brace_index)
+    sign_out_extra_keys = _object_literal_keys(sign_out_extras_literal)
+    assert sign_out_extra_keys == {"user", "view"}, (
+        f"sign-out extras must be exactly {{user, view}}, found {sign_out_extra_keys}"
+    )
+
+    # No sign-out extra silently duplicates a factory field — the entire
+    # point of the factory is that each session-scoped field lives in
+    # exactly one place.
+    assert not (sign_out_extra_keys & factory_fields), (
+        "sign-out extras duplicate a factory field — defeats the single-source-of-truth guarantee"
+    )
+
+
+def test_display_file_name_is_defined_with_the_64_char_clamp():
+    """AC28: `displayFileName(name)` exists ahead of T8's panel render — the
+    64-character clamp (with a trailing ellipsis), the empty-input fallback
+    to 'your photo', and the non-printable/bidirectional-override stripping
+    (the Trojan-Source / RTL-spoof defense named in plan.md's Input surface
+    row 6) are all present in its body."""
+    body = client.get("/static/app.js").text
+
+    assert "function displayFileName(rawName) {" in body
+    function_start = body.index("function displayFileName(rawName) {")
+    function_brace_index = body.index("{", function_start + len("function displayFileName(rawName) "))
+    function_body = _extract_balanced_braces(body, function_brace_index)
+
+    assert "DISPLAY_FILE_NAME_MAX_LENGTH" in body
+    assert "var DISPLAY_FILE_NAME_MAX_LENGTH = 64;" in body
+    assert "DISPLAY_FILE_NAME_MAX_LENGTH" in function_body
+    assert "'your photo'" in function_body
+    assert "'…'" in function_body  # the trailing ellipsis character
+
+    # The stripped-character pattern covers ASCII control chars (incl. DEL)
+    # and the bidirectional mark/embedding/override/isolate code points the
+    # Trojan-Source attack class abuses.
+    assert "UNSAFE_DISPLAY_CHAR_PATTERN" in function_body
+    pattern_declaration_index = body.index("var UNSAFE_DISPLAY_CHAR_PATTERN = ")
+    pattern_line_end = body.index(";", pattern_declaration_index)
+    pattern_text = body[pattern_declaration_index:pattern_line_end]
+    for required_escape in (
+        "\\u0000-\\u001f",  # C0 control characters
+        "\\u007f",  # DEL
+        "\\u200e",
+        "\\u200f",  # LRM / RLM marks
+        "\\u202a-\\u202e",  # LRE/RLE/PDF/LRO/RLO embedding+override
+        "\\u2066-\\u2069",  # LRI/RLI/FSI/PDI isolates
+    ):
+        assert required_escape in pattern_text, f"{required_escape!r} missing from the display-clamp strip pattern"
+
+
+def test_display_file_name_has_no_dangerously_set_inner_html_anywhere():
+    """AC28: `dangerouslySetInnerHTML` appears nowhere in the served bundle —
+    `pendingFileName` (untrusted, straight off the browser File object) is
+    rendered as a React text child, which auto-escapes by construction.
+    Checked file-wide, not just near `displayFileName`, since the whole
+    point of the contract is that NO sink in this file opts out of React's
+    default escaping."""
+    body = client.get("/static/app.js").text
+
+    assert "dangerouslySetInnerHTML" not in body
+
+
+# ---------------------------------------------------------------------------
+# feature-4, T8 — the static analyzing panel (AC6, AC7, AC8, AC10, AC11,
+# AC12, AC15): replaces the looping six-string STATUS ticker + `n / m`
+# counter with one fixed headline and the four metric families the backend
+# actually computes, shown for the whole 'analyzing' stage. Builds on T7's
+# `displayFileName` clamp + `initialSessionState()` factory (both asserted
+# above) — the panel renders `pendingFileName` through the clamp.
+# ---------------------------------------------------------------------------
+
+
+def _render_analyzing_box_content_body(body: str) -> str:
+    """Slice out `renderAnalyzingBoxContent`'s method body (a fixed-size
+    window is fine here — the method is short and nothing else in the file
+    shares its name), so assertions below are scoped to the panel itself
+    rather than matching an unrelated occurrence elsewhere in the bundle."""
+    function_start = body.index("renderAnalyzingBoxContent() {")
+    return body[function_start : function_start + 1600]
+
+
+def test_analyzing_panel_shows_the_static_headline_and_filename():
+    """AC6/AC13: the fixed headline text and the upload's filename (routed
+    through `displayFileName`, T7's clamp) both render inside
+    `renderAnalyzingBoxContent` — a single static render, not a per-tick
+    text mutation, for the whole 'analyzing' stage."""
+    body = client.get("/static/app.js").text
+    function_body = _render_analyzing_box_content_body(body)
+
+    assert "'Analyzing uploaded image'" in function_body
+    assert "displayFileName(this.state.pendingFileName)" in function_body
+
+
+def test_no_cycling_counter_or_retired_step_state_survives():
+    """AC7: the `STATUS` six-string array, the `n / m` counter it drove, and
+    all seven `state.step` sites (the initializer, four `step: 0` resets —
+    sign-out, `_advanceToResults`, `runAnalysis`, `reset` — the ticker
+    advance, and the render read) are gone from the served bundle."""
+    body = client.get("/static/app.js").text
+
+    assert "var STATUS = [" not in body
+    assert "STATUS[step]" not in body
+    assert "STATUS.length" not in body
+    assert "s.step" not in body
+    assert "step: 0" not in body
+    assert "this.state.step" not in body
+    assert "' / ' +" not in body  # the old 'n / m' counter string build
+
+
+def test_analyzing_panel_families_match_the_prompt():
+    """AC10: the four rendered metric-family labels correspond EXACTLY to the
+    family names `_build_user_prompt` actually renders into the Claude
+    prompt (app/services/recipe.py) — so the panel can never claim work the
+    backend doesn't do (the `'Checking noise at 100%…'` class of defect: no
+    noise metric exists in `ImageMetrics`, and metrics never ran at 100%)."""
+    dummy_metrics = ImageMetrics(**{field.name: 0.0 for field in fields(ImageMetrics)})
+    prompt = _build_user_prompt(dummy_metrics, focal="auto", light="auto", photo_type="auto")
+    prompt_families = set(re.findall(r"^- ([^:]+):", prompt, flags=re.MULTILINE))
+    assert prompt_families, "regex found no metric-family lines in the prompt — test itself is broken"
+
+    body = client.get("/static/app.js").text
+    array_start = body.index("var ANALYZING_METRIC_FAMILIES = [")
+    array_end = body.index("];", array_start)
+    array_literal = body[array_start:array_end]
+    panel_labels = set(re.findall(r"label:\s*'([^']+)'", array_literal))
+
+    assert panel_labels == prompt_families, (
+        f"panel labels {panel_labels} do not match the prompt's actual metric "
+        f"families {prompt_families} — a label here must never claim work the backend doesn't do"
+    )
+    for forbidden in ("noise", "100%"):
+        assert forbidden not in array_literal.lower(), f"panel copy claims {forbidden!r}, which the backend doesn't do"
+
+
+def test_format_line_retains_device_privacy_copy_without_the_counter():
+    """AC11: `nothing leaves your device` is still shown during analyzing —
+    the counter is removed from that line, the line itself is not."""
+    body = client.get("/static/app.js").text
+    function_body = _render_analyzing_box_content_body(body)
+
+    assert "nothing leaves your device" in function_body
+
+
+def test_analyzing_panel_headline_pulses_but_the_list_never_animates():
+    """AC12: under prefers-reduced-motion, the analyzing box runs no
+    animation. The headline keeps `STATUS_TEXT_STYLE`'s pulse routed through
+    `withMotion(...)`; the filename line, the "Looking at" label, the family
+    list, and the family list items carry no `animation:` at all — a
+    permanently-visible four-item block that pulsed forever would read worse
+    than the ticker it replaces (plan.md "Pulse decision")."""
+    body = client.get("/static/app.js").text
+    function_body = _render_analyzing_box_content_body(body)
+
+    assert "withMotion(STATUS_TEXT_STYLE, reduced)" in function_body
+
+    for style_name in (
+        "ANALYZING_FILENAME_STYLE",
+        "ANALYZING_LOOKING_AT_WRAP_STYLE",
+        "ANALYZING_LOOKING_AT_LABEL_STYLE",
+        "ANALYZING_FAMILY_LIST_STYLE",
+        "ANALYZING_FAMILY_ITEM_STYLE",
+    ):
+        declaration_index = body.index(f"var {style_name} = st(")
+        declaration_end = body.index(");", declaration_index)
+        declaration = body[declaration_index:declaration_end]
+        assert "animation:" not in declaration, f"{style_name} must not bake in an animation (AC12)"
+
+
+def test_min_animation_floor_unchanged_and_rejustified():
+    """AC15: `MIN_ANALYZE_ANIMATION_MS` stays at 1400ms; its comment no
+    longer justifies the number by reference to STATUS-ticker steps (that
+    rationale died with the ticker) — it is re-justified on its own terms
+    (a fast response must not flash past the animation)."""
+    body = client.get("/static/app.js").text
+
+    assert "var MIN_ANALYZE_ANIMATION_MS = 1400;" in body
+    assert "STATUS steps" not in body
+    assert "STATUS step" not in body

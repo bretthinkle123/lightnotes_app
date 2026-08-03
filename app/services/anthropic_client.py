@@ -20,12 +20,21 @@ from app.config.secrets import get_secret
 from app.schemas import RecipeResponse
 from app.services import budget
 
-MODEL_ID = "claude-opus-4-8"
+MODEL_ID = "claude-sonnet-5"
 MAX_OUTPUT_TOKENS = 8000
 # Explicit outbound timeout (STRIDE Denial of Service mitigation) — bounds
 # how long a single /analyze request can hang waiting on Claude. The re-run
 # path (a later task) passes a tighter 30s bound via the `timeout` param.
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 60.0
+# Thinking posture, set EXPLICITLY and never left to the SDK default: on
+# Sonnet 5, an omitted `thinking` parameter runs ADAPTIVE thinking (the
+# previously pinned model ran with no thinking when omitted), and
+# MAX_OUTPUT_TOKENS caps thinking AND the response together — an unbounded
+# adaptive budget risks truncating the four-vibe-letter output mid-JSON.
+# `disabled` deliberately reproduces the known-good no-thinking behaviour
+# this app was tuned against, keeping both the 60s/30s timeout budgets and
+# the 8000-token cap valid without re-tuning. See plan.md Decision A.
+THINKING_CONFIG = {"type": "disabled"}
 
 
 def generate_recipe(
@@ -46,9 +55,12 @@ def generate_recipe(
 
     Uses `client.messages.parse()` with `RecipeResponse` as the output format,
     so the four-vibe letter shape is guaranteed by the API — no post-hoc
-    validation of Claude's output is needed. Thinking is intentionally
-    omitted (Opus 4.8 runs without thinking when omitted, favoring latency
-    for this single-call use case).
+    validation of Claude's output is needed. On Sonnet 5, an *omitted*
+    `thinking` parameter runs ADAPTIVE thinking — so this call sets
+    `thinking=THINKING_CONFIG` (`{"type": "disabled"}`) explicitly,
+    deliberately reproducing the known-good no-thinking behaviour this app
+    was tuned against, rather than risking an unbounded adaptive budget
+    sharing MAX_OUTPUT_TOKENS with the response and truncating it mid-JSON.
 
     Args:
         system_prompt: The fixed "letter from a patient teacher" voice
@@ -77,6 +89,7 @@ def generate_recipe(
         messages=[{"role": "user", "content": user_prompt}],
         output_format=RecipeResponse,
         output_config={"effort": "medium"},
+        thinking=THINKING_CONFIG,
         timeout=timeout,
     )
     return response.parsed_output

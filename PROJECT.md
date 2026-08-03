@@ -30,3 +30,23 @@ work without it).
 
 Design source: design/ (Claude Design export + README). The design-spec stage
 normalizes it; the human approves the spec at run start.
+
+## Backlog — briefs awaiting a pipeline run
+
+Features 1–3 have shipped (see docs/decisions/). The next three runs are specified
+in `docs/feature-briefs/`, and are **ordered** — each assumes its predecessors have
+landed. Point the planning agent at the brief file for the run being started; do not
+start a later one first without re-auditing its file references.
+
+1. `docs/feature-briefs/analyzing-status-panel.md` — Opus→Sonnet model swap, static
+   analyzing panel (replaces the looping status ticker), and full-resolution
+   sharpness/clipping measurement.
+2. `docs/feature-briefs/analysis-accuracy.md` — gray-world white-balance correction,
+   exposure-intent signals, and EXIF extraction. Depends on run 1 (both reshape the
+   metrics → prompt path).
+3. `docs/feature-briefs/deploy-readiness.md` — the two `accepted:deploy-precondition`
+   items from docs/finding-ledger.md (env-gated CSP, threadpool dispatch) plus the
+   unanswered "what are we deploying to" question. Only needed if deploying.
+
+Deferred findings that ride along with these runs are tracked in
+docs/finding-ledger.md, not restated in the briefs.

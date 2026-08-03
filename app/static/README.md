@@ -44,6 +44,21 @@ see the root `README.md`'s "Scope & design decisions (Feature 3...)" and
 sample dropdown, and no bundled sample assets in this directory anymore; a request
 to the old `/static/samples/*` path now 404s.
 
+**The analyzing panel (feature-4, T8, replacing the old cycling status feed).**
+`renderAnalyzingBoxContent()` now renders a single static panel for the whole
+`stage === 'analyzing'` window: a fixed headline ("Analyzing uploaded image"), the
+upload's filename (`displayFileName(pendingFileName)`, T7's clamp), and a fixed list
+of the four metric families (`ANALYZING_METRIC_FAMILIES`) — cross-checked by
+`tests/integration/test_static_frontend.py::test_analyzing_panel_families_match_the_prompt`
+against `app/services/recipe.py::_build_user_prompt`'s actual family names, so the panel
+can never claim work the backend doesn't do. It replaces the old six-string `STATUS`
+array + `n / m` counter, which both looped (any call slower than 4.5s repeated an
+already-shown line) and claimed a metric (`noise`) that does not exist. The 750ms
+interval that used to advance that text survives, renamed `_analyzeBackstopTicker` — it
+still calls `_tryFinalizeAnalysis()` on every tick as the feature-3 bounded self-heal
+backstop (a complete-but-not-yet-committed result can never be permanently stranded);
+only the text-advancing `setState` was removed.
+
 ## Notes
 
 - The generative background's constraints (lens count/size buckets, no-overlap,

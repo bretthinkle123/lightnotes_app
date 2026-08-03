@@ -301,3 +301,29 @@ def test_prompt_never_contains_raw_pixel_data(monkeypatch, sample_metrics, sampl
     for prompt_text in (system_prompt, user_prompt):
         assert "ndarray" not in prompt_text
         assert "array(" not in prompt_text
+
+
+def test_prompt_no_longer_contains_sharpness_index(
+    monkeypatch, sample_metrics, sample_recipe_response
+):
+    """AC23 (Decision B): a POSITIVE assertion, not merely an absent one —
+    `sharpness_index` is retired (ImageMetrics dropped the field, the prompt
+    builder dropped the line), so the token must appear in NEITHER prompt
+    sent to Claude. A test that simply stopped mentioning the field would
+    prove nothing; this pins the retirement against silent reintroduction."""
+    captured_prompts = {}
+
+    def _capture(system_prompt, user_prompt, timeout=None):
+        captured_prompts["system"] = system_prompt
+        captured_prompts["user"] = user_prompt
+        return sample_recipe_response
+
+    monkeypatch.setattr(recipe.anthropic_client, "generate_recipe", _capture)
+
+    recipe.generate_analysis(sample_metrics, focal="auto", light="auto", filename="photo.jpg")
+
+    assert "sharpness_index" not in captured_prompts["system"]
+    assert "sharpness_index" not in captured_prompts["user"]
+    # The sharpness FAMILY is still present — only the retired sub-field is
+    # gone — so this isn't accidentally proving the whole line vanished.
+    assert f"lap_var={sample_metrics.lap_var:.1f}" in captured_prompts["user"]

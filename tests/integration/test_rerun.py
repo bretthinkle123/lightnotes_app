@@ -9,12 +9,15 @@ counts against the same cap as /analyze" lives in
 tests/integration/test_daily_cap.py, alongside the rest of that cluster.
 """
 
+import io
 import time
 from dataclasses import dataclass
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from app import db
 from app.auth import Claims, require_auth
@@ -112,6 +115,39 @@ def _seed_photo_with_results(owner_uid: str, result_created_ats: list[str]) -> s
             light="auto",
             result_json=_sample_result_json(),
         )
+    return photo_id
+
+
+def _seed_photo_with_speckled_png_blob(owner_uid: str) -> str:
+    """Persist one photo whose STORED blob is a real, lossless PNG (2048px,
+    well above TARGET_LONG_EDGE_PX) with isolated single-pixel highlights —
+    small enough that a downscale blends them away, large enough that a
+    full-resolution census counts them exactly. Used to prove (T4/AC24) that
+    a re-run's full-res numbers, not the post-downscale ones, reach the
+    prompt — duplicated (not imported) from tests/test_decode.py's own
+    fixture builder, matching this file's existing dedup-by-duplication
+    convention for RAW/Pillow fixtures."""
+    photo_id = blobs.new_photo_id()
+    path = blobs.blob_path(owner_uid, photo_id, "png")
+
+    array = np.full((2048, 2048, 3), 118, dtype=np.uint8)
+    array[::16, ::16] = 255
+    buffer = io.BytesIO()
+    Image.fromarray(array).save(buffer, format="PNG")
+    blobs.write_blob(path, buffer.getvalue())
+
+    photos.persist_analysis(
+        owner_uid,
+        photo_id=photo_id,
+        display_filename="speckled.png",
+        extension="png",
+        byte_size=buffer.tell(),
+        created_at="2026-01-01T00:00:00+00:00",
+        result_id="result-2026-01-01T00:00:00+00:00",
+        focal="auto",
+        light="auto",
+        result_json=_sample_result_json(),
+    )
     return photo_id
 
 
@@ -257,6 +293,29 @@ def test_app_owned_rerun_p95_under_5s(monkeypatch):
     assert durations_seconds[p95_index] < 5.0, (
         f"app-owned rerun p95 {durations_seconds[p95_index]:.3f}s exceeded the 5s budget"
     )
+
+
+# ---------------------------------------------------------------------------
+# Part 3 (T4/AC24) — the full-res numbers reach the prompt on the re-run
+# path too, not just /analyze; the re-decode is what makes this automatic.
+# ---------------------------------------------------------------------------
+
+
+def test_rerun_full_res_clipping_reaches_the_prompt(monkeypatch):
+    """AC24 (end-to-end half, re-run path): rerun_analysis re-decodes the
+    stored blob, so its full-resolution clipping figure — not the
+    post-downscale one that would round to 0.0% — is what reaches the
+    Claude prompt, with no special-casing needed for a re-run."""
+    _authenticate_as("uid-rerun-full-res")
+    photo_id = _seed_photo_with_speckled_png_blob("uid-rerun-full-res")
+    fake_client = _install_fake_sdk(monkeypatch)
+
+    response = _rerun(photo_id)
+
+    assert response.status_code == 200
+    _args, kwargs = fake_client.messages.parse.call_args
+    user_prompt = kwargs["messages"][0]["content"]
+    assert "clipped_highlights=0.0%" not in user_prompt
 
 
 # ---------------------------------------------------------------------------

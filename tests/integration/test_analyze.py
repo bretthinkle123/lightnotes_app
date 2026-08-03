@@ -23,14 +23,21 @@ these tests only need persistence to succeed quietly in the background so
 the pre-existing validation/decode/metrics assertions keep working.
 """
 
+import ast
+import io
+from pathlib import Path
+
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from app.main import app
 from app.services import recipe as recipe_module
 
 client = TestClient(app)
+
+APP_ROOT = Path(__file__).resolve().parents[2] / "app"
 
 
 # ---------------------------------------------------------------------------
@@ -449,3 +456,76 @@ def test_analyze_computes_real_metrics_from_a_real_image(
     # zero standard deviation, hence zero global_contrast.
     assert "mean_luma=0.502" in captured["user_prompt"]
     assert "global_contrast=0.000" in captured["user_prompt"]
+
+
+# ---------------------------------------------------------------------------
+# Part 3 (T4): compute_metrics(...) under app/ never omits full_res= (AC24),
+# and the full-res numbers genuinely reach the /analyze prompt (AC21/AC22/AC24)
+# ---------------------------------------------------------------------------
+
+
+def _compute_metrics_call_sites(app_root: Path) -> list[tuple[Path, ast.Call]]:
+    """Every `compute_metrics(...)` Call node under app_root, paired with the
+    file it was found in — matching tests/test_budget.py's / test_pagination.py's
+    AST-tree-scan idiom (a structural guarantee, not a grep)."""
+    call_sites = []
+    for path in app_root.rglob("*.py"):
+        tree = ast.parse(path.read_text(), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            called_name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+            if called_name == "compute_metrics":
+                call_sites.append((path, node))
+    return call_sites
+
+
+def test_every_app_compute_metrics_call_passes_full_res():
+    """AC24: no `compute_metrics(...)` call anywhere under app/ omits the
+    `full_res=` keyword — the structural guard against the optional-parameter
+    fallback silently reintroducing post-downscale sharpness/clipping
+    measurement in a future caller. The fallback itself (used by every
+    tests/test_metrics.py fixture) is deliberately allowed to exist; this
+    scan targets app/ call sites only, exactly like the two real ones this
+    task wires (app/routes/analyze.py, app/services/rerun.py)."""
+    call_sites = _compute_metrics_call_sites(APP_ROOT)
+
+    assert len(call_sites) == 2, (
+        f"expected exactly the two known app/ call sites (analyze.py, rerun.py), "
+        f"found {len(call_sites)}: {[str(path) for path, _ in call_sites]}"
+    )
+
+    offending = [
+        f"{path}:{node.lineno}"
+        for path, node in call_sites
+        if not any(keyword.arg == "full_res" for keyword in node.keywords)
+    ]
+    assert offending == [], (
+        f"found compute_metrics(...) call(s) under app/ missing full_res=: {offending}"
+    )
+
+
+def _speckled_highlight_png_bytes(size: int = 2048, stride: int = 16, base_gray: int = 118) -> bytes:
+    """Duplicated (not imported) from tests/test_decode.py deliberately —
+    this file's own doc note already establishes that convention for
+    RAW/Pillow fixtures. See tests/test_decode.py for the full rationale."""
+    array = np.full((size, size, 3), base_gray, dtype=np.uint8)
+    array[::stride, ::stride] = 255
+    buffer = io.BytesIO()
+    Image.fromarray(array).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def test_analyze_full_res_clipping_reaches_the_prompt(monkeypatch, sample_recipe_response):
+    """AC24 (end-to-end half): the full-resolution clipping figure — not the
+    post-downscale one that would round to 0.0% — is what actually reaches
+    the Claude prompt through the real /analyze route."""
+    captured: dict = {}
+    _install_fake_generate_recipe(monkeypatch, sample_recipe_response, capture=captured)
+    speckled_bytes = _speckled_highlight_png_bytes()
+
+    response = _post_analyze(speckled_bytes, "speckled.png", "image/png")
+
+    assert response.status_code == 200
+    assert "clipped_highlights=0.0%" not in captured["user_prompt"]

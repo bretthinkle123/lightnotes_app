@@ -10,6 +10,7 @@ import io
 import numpy as np
 import pytest
 import rawpy
+from PIL import Image
 
 from app.services.decode import (
     ImageTooLargeError,
@@ -18,6 +19,8 @@ from app.services.decode import (
     read_upload_within_cap,
     sanitize_filename,
 )
+from app.services.metrics import FullResMetrics, compute_metrics
+from app.services.recipe import _build_user_prompt
 from tests.conftest import FakeUploadFile
 
 
@@ -257,3 +260,114 @@ def test_sanitize_filename_falls_back_to_default_for_empty_input():
     """A missing/empty filename gets a safe default rather than an empty string."""
     assert sanitize_filename("") != ""
     assert sanitize_filename(None) != ""
+
+
+# ---------------------------------------------------------------------------
+# Part 3 (T4): full-resolution metrics are computed BEFORE the downscale and
+# carried on DecodedImage.full_res (plan.md Decision — carry on DecodedImage
+# rather than change compute_metrics' required signature)
+# ---------------------------------------------------------------------------
+
+
+def _fine_checkerboard_png_bytes(size: int = 2048, cell: int = 1) -> bytes:
+    """A single-pixel-period checkerboard at exactly 2x TARGET_LONG_EDGE_PX
+    (2048 -> 1024, an exact halving) — the signal an exact-2x downscale
+    destroys completely (every 2x2 source block averages to a uniform
+    mid-gray, since it always contains 2 black + 2 white pixels) and a
+    full-resolution tile pass preserves in full."""
+    row_indices, col_indices = np.indices((size, size))
+    pattern = (((row_indices // cell) + (col_indices // cell)) % 2) * 255
+    gray = pattern.astype(np.uint8)
+    rgb = np.stack([gray, gray, gray], axis=-1)
+    buffer = io.BytesIO()
+    Image.fromarray(rgb).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _speckled_highlight_png_bytes(
+    size: int = 2048, stride: int = 16, base_gray: int = 118
+) -> tuple[bytes, int, int]:
+    """A `size`x`size` mid-gray PNG at exactly a 2x TARGET_LONG_EDGE_PX
+    (2048 -> 1024, an exact halving) with isolated single-pixel highlights
+    (L=255) on a stride grid — small enough that the downscale's lowpass
+    blending pulls each one back below the highlight-clip threshold, while an
+    exact full-resolution census still counts them individually. Returns
+    (png_bytes, placed_pixel_count, total_pixel_count).
+    """
+    array = np.full((size, size, 3), base_gray, dtype=np.uint8)
+    array[::stride, ::stride] = 255
+    placed_pixel_count = int(np.count_nonzero(array[::stride, ::stride, 0] == 255))
+    buffer = io.BytesIO()
+    Image.fromarray(array).save(buffer, format="PNG")
+    return buffer.getvalue(), placed_pixel_count, size * size
+
+
+def test_decode_image_populates_full_res_metrics(tiny_png_bytes):
+    """DecodedImage carries a full_res field — a FullResMetrics instance with
+    finite values — computed as part of every decode_image call."""
+    result = decode_image(tiny_png_bytes, "photo.png")
+
+    assert isinstance(result.full_res, FullResMetrics)
+    assert np.isfinite(result.full_res.lap_var)
+    assert np.isfinite(result.full_res.clipped_highlights_pct)
+    assert np.isfinite(result.full_res.clipped_shadows_pct)
+
+
+def test_full_res_lap_var_far_exceeds_the_downscaled_measurement():
+    """AC21 — the regression test for the whole change: a fine checkerboard's
+    lap_var measured on full-resolution pixels (decoded.full_res.lap_var) is
+    MATERIALLY higher than the same value measured on the downscaled array
+    (compute_metrics(decoded.rgb).lap_var, the pre-Part-3 measurement path
+    via compute_metrics' full_res=None fallback). Fails on pre-Part-3 code:
+    DecodedImage had no full_res field at all."""
+    checkerboard_bytes = _fine_checkerboard_png_bytes()
+
+    decoded = decode_image(checkerboard_bytes, "checkerboard.png")
+    full_res_lap_var = decoded.full_res.lap_var
+    downscaled_lap_var = compute_metrics(decoded.rgb).lap_var
+
+    # The exact-2x downscale averages every 2x2 source block (always 2 black
+    # + 2 white pixels for a 1px-period checkerboard) to a uniform mid-gray —
+    # the downscaled measurement should be at (or extremely near) zero, while
+    # the full-res measurement stays large. Asserted directly rather than
+    # only as a ratio, since a near-zero denominator makes a bare ratio
+    # explode regardless of how "materially higher" the numerator really is.
+    assert downscaled_lap_var < 1.0, (
+        f"expected the downscaled measurement to collapse toward zero, got {downscaled_lap_var}"
+    )
+    assert full_res_lap_var > 1000.0, (
+        f"expected the full-res measurement to stay large, got {full_res_lap_var}"
+    )
+    ratio = full_res_lap_var / max(downscaled_lap_var, 1e-9)
+    assert ratio > 5.0, (
+        f"expected full-res lap_var ({full_res_lap_var}) to far exceed the "
+        f"downscaled measurement ({downscaled_lap_var}), got ratio {ratio}"
+    )
+
+
+def test_small_speculars_survive_the_full_res_clipping_census():
+    """AC22 — the regression test for clipping: scattered single-pixel
+    highlights (~0.3-0.7% of pixels) are counted exactly on full-resolution
+    pixels, but the SAME image's downscaled measurement rounds to 0.0 at the
+    prompt's %.1f precision — downscaling systematically undercounts small
+    blown speculars. Fails on pre-Part-3 code: no full_res field at all."""
+    speckled_bytes, placed_pixel_count, total_pixel_count = _speckled_highlight_png_bytes()
+    expected_full_res_pct = 100.0 * placed_pixel_count / total_pixel_count
+
+    decoded = decode_image(speckled_bytes, "speckled.png")
+    full_res_pct = decoded.full_res.clipped_highlights_pct
+    downscaled_metrics = compute_metrics(decoded.rgb)
+    downscaled_pct = downscaled_metrics.clipped_highlights_pct
+
+    assert full_res_pct == pytest.approx(expected_full_res_pct, rel=0.05)
+    assert full_res_pct >= 0.05, "the full-res figure must clear the %.1f precision floor"
+    assert downscaled_pct < 0.05, (
+        "the downscaled measurement should have rounded away the scattered speculars"
+    )
+
+    # The figure must actually survive into the rendered prompt line, not
+    # just exist as a Python float (plan.md AC22 — the %.1f precision floor).
+    metrics_with_full_res = compute_metrics(decoded.rgb, full_res=decoded.full_res)
+    prompt = _build_user_prompt(metrics_with_full_res, "auto", "auto", "auto")
+    assert f"clipped_highlights={full_res_pct:.1f}%" in prompt
+    assert "clipped_highlights=0.0%" not in prompt

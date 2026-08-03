@@ -10,9 +10,9 @@ large/adversarial input domain.
 | File / module | Responsibility |
 |---|---|
 | `conftest.py` | Shared fixtures (e.g. `tiny_jpeg_bytes`) used across the top-level unit test files. Since Feature 2, also the autouse DB-isolation fixture — patches `app.db._resolve_db_path` so an unset `LIGHTNOTES_DB_PATH` resolves to `:memory:` during tests, never the repo's real `var/lightnotes.db` (hardened further in `test_db_isolation.py`, see below). |
-| `test_decode.py` | Unit tests for `app/services/decode.py`: format decoding (JPEG/PNG for real, RAW via a monkeypatched `rawpy.imread` — see `conftest.py`'s RAW fixture note), the byte-size/pixel caps, and the filename sanitizer's hand-picked adversarial cases. |
-| `test_metrics.py` | Unit tests for `app/services/metrics.py` with discriminating synthetic inputs (uniform gray, sharp-vs-blurred edges, warm/cool/green/magenta color casts) — behavioral assertions (sign/ordering/bounds), matching the Q1 deviation note that the reference implementation's exact constants were not available. |
-| `test_recipe.py` | Unit tests for `app/services/recipe.py`: the Anthropic facade is called exactly once per analysis, the assembled result carries all four vibe keys, and (feature-3) the `photo_type` genre phrase appears in the user prompt for a non-`auto` value and is omitted for `auto`, the four `EDITING_STYLE_CONTEXT` markers are present in the system prompt, and the filename/bytes privacy invariant holds with a `photo_type` hint present. |
+| `test_decode.py` | Unit tests for `app/services/decode.py`: format decoding (JPEG/PNG for real, RAW via a monkeypatched `rawpy.imread` — see `conftest.py`'s RAW fixture note), the byte-size/pixel caps, and the filename sanitizer's hand-picked adversarial cases. Also (plan.md Part 3) `DecodedImage.full_res` population off a real decode, and the two whole-change regression tests that fail on pre-Part-3 code: a fine checkerboard proving full-res `lap_var` far exceeds the post-downscale measurement (AC21), and scattered single-pixel speculars proving the full-res clipping census survives where the downscaled measurement rounds to zero, including through the prompt's `%.1f` formatting (AC22). |
+| `test_metrics.py` | Unit tests for `app/services/metrics.py` with discriminating synthetic inputs (uniform gray, sharp-vs-blurred edges, warm/cool/green/magenta color casts) — behavioral assertions (sign/ordering/bounds), matching the Q1 deviation note that the reference implementation's exact constants were not available. Also covers the full-resolution sharpness/clipping pass (`compute_full_res_metrics`, plan.md Part 3): tile-grid geometry and the max-across-tiles combiner, the exact chunked clipping census, the non-`perf` CI-gated bounded-buffer invariant (AC18 — see "Marker convention" below), the Q1/Part-3 deviation-note five-marker check (AC25), and the two `perf`-marked envelope tests (AC19 peak RSS, AC26 wall-clock at 24MP). |
+| `test_recipe.py` | Unit tests for `app/services/recipe.py`: the Anthropic facade is called exactly once per analysis, the assembled result carries all four vibe keys, and (feature-3) the `photo_type` genre phrase appears in the user prompt for a non-`auto` value and is omitted for `auto`, the four `EDITING_STYLE_CONTEXT` markers are present in the system prompt, and the filename/bytes privacy invariant holds with a `photo_type` hint present. Also (plan.md Decision B, AC23) a positive absence assertion that `sharpness_index` appears in neither prompt, paired with a companion assertion that `lap_var=` — the surviving sharpness family member — is still present. |
 | `test_anthropic_client.py` | Unit tests for `app/services/anthropic_client.py`'s call construction. |
 | `test_schemas.py` | Unit tests for the Pydantic models in `app/schemas.py`. |
 | `test_secrets.py` | Unit tests for `app/config/secrets.py::get_secret()`. |
@@ -42,3 +42,45 @@ Anthropic SDK call mocked) to prove the modules compose correctly. Property test
 target the same boundary functions `test_decode.py` covers with hand-picked
 examples, but over a generated input domain, so the two suites are complementary,
 not redundant.
+
+## Marker convention
+
+`@pytest.mark.perf` (registered in `pyproject.toml`'s `[tool.pytest.ini_options]`)
+marks a test that hard-asserts a wall-clock or memory budget rather than a pure
+behavioral outcome. The CI merge gate runs `pytest ... -m "not perf"`
+(`.github/workflows/pipeline-ci.yml`) — **every `perf`-marked test is deselected
+in CI**, because coverage tracing plus shared, noisy CI runners inflate both
+timing and RSS unpredictably enough to make the budget assertion flaky rather
+than meaningful (`M4P-10`). `perf` tests run locally (`make test` / bare
+`pytest --cov=app` applies no marker filter, so they run by default) and in the
+load-campaign workflow against staging.
+
+**This is a real, disclosed gap, not a paper cut.** A `perf`-marked test asserts
+a wall-clock/RSS proxy for a behavior that, when the behavior itself is a
+security control (bounded memory, not just "feels fast"), needs an
+automated CI-gated guard too — a proxy that never runs in CI is not a gate.
+`app/services/metrics.py`'s full-resolution sharpness/clipping pass (plan.md
+Part 3) is the concrete case this run added:
+
+- **AC18** (`test_full_res_pass_never_exceeds_the_bounded_buffer`) is
+  deliberately **NOT** `perf`-marked. It instruments `_compute_luma` directly
+  and asserts the *invariant* ("no single buffer larger than
+  `max(SHARPNESS_TILE_PX**2, CLIP_CHUNK_PIXELS)` is ever materialized") rather
+  than a wall-clock/RSS proxy for it — fast, deterministic, and it runs in
+  every CI merge gate. This is the test that actually keeps the High-severity
+  DoS threat (plan.md threat D1) guarded on every merge.
+- **AC19** (`test_peak_rss_at_the_pixel_cap_stays_within_budget`) and **AC26**
+  (`test_full_res_pass_under_3s_at_24mp`) ARE `perf`-marked — they measure real
+  OS-reported peak RSS (`resource.getrusage`) and real wall-clock time, which
+  is exactly the kind of measurement AC18 avoids needing precisely because it
+  doesn't run in CI. They exist to catch a regression a developer can run
+  locally, not to gate the merge.
+
+This is the concrete answer to `docs/finding-ledger.md` row 19's queued
+question — "does any automated gate exercise `perf`-marked functional
+asserts?" — for this feature: **no**, `-m "not perf"` deselects them every
+time, exactly as designed; **AC18 exists specifically because that answer is
+no**, so the DoS threat still has an automated, CI-gated guard even though its
+`perf`-marked timing/memory siblings don't run there. Any future `perf`-marked
+test that is the ONLY guard against a security-relevant threat should get a
+non-`perf`, CI-gated invariant counterpart the same way.

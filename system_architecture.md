@@ -56,18 +56,30 @@ with nothing configured.
 - **Decode** (`app/services/decode.py`) — the only module that hands untrusted
   upload bytes to a native decoder (Pillow for JPEG/PNG, rawpy/LibRaw for RAW).
   Enforces the byte-size and pixel-count caps **before** the expensive decode step,
-  sanitizes the filename, and downscales to a bounded resolution.
-- **Metrics** (`app/services/metrics.py`) — computes the four objective metrics
-  (exposure, contrast, white balance, sharpness) from the decoded RGB array, once,
-  locally. Its output — plain numbers — is the only thing that ever leaves the
-  device.
+  sanitizes the filename, and downscales to a bounded resolution. As of feature-4,
+  `decode_image` also calls `metrics.compute_full_res_metrics()` on the full-resolution
+  array **before** discarding it to the downscale — a separately-bounded pass (see
+  Metrics below) whose three numbers travel forward on `DecodedImage.full_res`; the
+  full-res pixels themselves never escape the function.
+- **Metrics** (`app/services/metrics.py`) — computes the objective metrics (exposure,
+  contrast, white balance) from the **downscaled** RGB array, once, locally, via
+  `compute_metrics(rgb, full_res=...)`. Sharpness (`lap_var`) and the two clipping
+  percentages now come from a separate full-resolution pass computed in `decode.py`
+  (feature-4): sharpness from a bounded 3x3 grid of 512px tiles combined by maximum
+  (a full-frame downscale destroys the high-frequency signal focus depends on);
+  clipping from an exact whole-frame census accumulated in bounded row/column blocks
+  (a downscale averages away small blown highlights). Both passes are bounded to a
+  constant peak memory footprint independent of source image size — the mitigation
+  for a High-severity DoS threat (`.pipeline/plan.md` threat D1). The retired
+  `sharpness_index` field is gone; `ImageMetrics` now carries 12 fields. Its output —
+  plain numbers — is the only thing that ever leaves the device.
 - **Recipe** (`app/services/recipe.py`) — builds the Claude prompt from the metrics
   plus allowlisted shot context (never the image bytes, never the filename), and
   assembles the final `AnalysisResult` by adding server-controlled `file`/`date`
   fields Claude never sees.
 - **Anthropic client** (`app/services/anthropic_client.py`) — the sole module that
   imports the `anthropic` SDK. One structured-output call
-  (`client.messages.parse()`, model `claude-opus-4-8`) returns all four vibes in one
+  (`client.messages.parse()`, model `claude-sonnet-5`) returns all four vibes in one
   response, so they stay coherent re-voicings of the same analysis; reserves against
   `app/services/budget.py`'s daily call cap inside the same call.
 - **Budget** (`app/services/budget.py`) — the Claude daily-call cap (bill
@@ -116,7 +128,8 @@ flowchart TD
     quota{{require_user_quota — Tier-2, app/middleware.py}}
     analyze(POST /analyze)
     decode(Decode + caps — app/services/decode.py)
-    metrics(Metrics — local, computed once — app/services/metrics.py)
+    fullres(Bounded full-res pass — sharpness tiles + clipping census — before downscale)
+    metrics(Metrics — downscaled aggregates — app/services/metrics.py)
     recipe(Recipe service — app/services/recipe.py)
     budget[(Daily call budget — app/services/budget.py)]
     secrets[(Secrets facade — app/config/secrets.py)]
@@ -125,7 +138,7 @@ flowchart TD
     logs[(structlog stdout, redacted — app/logging)]
   end
   emulator[[Firebase Auth emulator — 127.0.0.1:9099]]
-  anthropic[Anthropic API — claude-opus-4-8]
+  anthropic[Anthropic API — claude-sonnet-5]
 
   user -- HTTP GET / --> ui
   ui -- "GET /health (no key/auth needed)" --> health
@@ -135,7 +148,9 @@ flowchart TD
   auth -- "aud/iss/exp checked (emulator: signature NOT verified — 9.2.1, waived)" --> emulator
   analyze -- "principal (uid)" --> quota
   analyze -- bytes --> decode
-  decode -- "RGB array (downscaled, capped)" --> metrics
+  decode -- "full-res RGB array, transient" --> fullres
+  fullres -- "lap_var + 2 clipping %, bounded constant memory" --> decode
+  decode -- "RGB array (downscaled, capped) + full_res numbers" --> metrics
   metrics -- "numbers only" --> recipe
   secrets -- "ANTHROPIC_API_KEY" --> recipe
   recipe -- "reserve one call" --> budget
@@ -148,7 +163,19 @@ flowchart TD
   analyze -. "requestId, uid, metrics summary — never bytes/key/token" .-> logs
 ```
 
-**Privacy property (stated in the plan, verified by security):** only the four
+**Bounded full-res pass (feature-4):** `decode_image` runs `compute_full_res_metrics()`
+on the full-resolution pixel array *before* downscaling — sharpness sampled from a
+deduplicated 3x3 grid of 512px tiles (max across tiles), clipping an exact whole-frame
+census accumulated in row/column blocks of at most 1,000,000px. Both bounds hold on
+every axis (a security finding, `.pipeline/security-report.md` F1, caught and fixed a
+version where the clipping bound held only on the row axis, allowing an extreme-aspect
+image to build a buffer proportional to frame width). Peak additional memory is a
+constant, independent of source image size; the full-res pixels are discarded when
+`decode_image` returns and never persist. This is the same route used by
+`POST /api/photos/{id}/rerun`, which re-decodes the stored blob (see the sequence
+diagram below) so it recomputes sharpness/clipping the new way for free.
+
+**Privacy property (stated in the plan, verified by security):** only the twelve
 derived metrics and the allowlisted `focal`/`light`/`photo_type` enums cross the
 outbound boundary to Claude — the image bytes and the raw filename never do. The
 filename is used solely for the header echo in the response, sanitized to an
@@ -208,7 +235,7 @@ sequenceDiagram
 
 ## External integrations
 
-- **Anthropic Claude** (`claude-opus-4-8`, via `app/services/anthropic_client.py`) —
+- **Anthropic Claude** (`claude-sonnet-5`, via `app/services/anthropic_client.py`) —
   one structured-output call per `/analyze` or rerun request, bounded by an explicit
   timeout (~60s for `/analyze`, 30s for rerun).
 - **Firebase Auth emulator** (`127.0.0.1:9099`, `firebase.json`, project
