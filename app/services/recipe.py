@@ -137,8 +137,7 @@ def _build_user_prompt(metrics: ImageMetrics, focal: str, light: str, photo_type
         f"b_g_ratio={metrics.b_g_ratio:.3f}, warm_cool={metrics.warm_cool:+.3f}, "
         f"tint_gm={metrics.tint_gm:+.2f}, "
         f"approximate_cct_kelvin={metrics.cct_hint_kelvin:.0f}\n"
-        f"- Sharpness: lap_var={metrics.lap_var:.1f}, "
-        f"sharpness_index={metrics.sharpness_index:.2f}\n\n"
+        f"- Sharpness: lap_var={metrics.lap_var:.1f}\n\n"
         f"Shot context: {_describe_shot_context(focal, light, photo_type)}.\n\n"
         "Write the letter now, following the system instructions exactly."
     )

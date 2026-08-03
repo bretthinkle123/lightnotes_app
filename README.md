@@ -26,7 +26,7 @@ directly by the backend (no Node toolchain, no separate frontend deploy).
 - Frontend: build-free static bundle (`app/static/`) — plain `React.createElement`
   against vendored React/ReactDOM 18.3.1 UMD builds, no JSX/build step
 - Image decode: Pillow (JPEG/PNG), rawpy/LibRaw (RAW)
-- External integration: Anthropic Claude (`claude-opus-4-8`), one call per analysis
+- External integration: Anthropic Claude (`claude-sonnet-5`), one call per analysis
 - No database, no auth, no cloud infrastructure — analysis is stateless (see
   `system_architecture.md`)
 

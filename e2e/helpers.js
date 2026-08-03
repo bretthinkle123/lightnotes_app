@@ -32,7 +32,13 @@ const FAKE_FIREBASE_SCRIPT = `
       Promise.resolve().then(function () { callback(fakeUser); });
       return function () {}; // unsubscribe no-op
     },
-    signInWithPopup: function () { return Promise.resolve({ user: fakeUser }); },
+    signInWithPopup: function () {
+      // The real SDK fires onAuthStateChanged as part of completing a
+      // popup sign-in — needed so a post-sign-out sign-in is observable by
+      // the app's listener (T9, e2e/session-reset.spec.js's round trip).
+      authStateListeners.forEach(function (listener) { listener(fakeUser); });
+      return Promise.resolve({ user: fakeUser });
+    },
     signOut: function () {
       authStateListeners.forEach(function (listener) { listener(null); });
       return Promise.resolve();
@@ -135,11 +141,45 @@ function extractMultipartFieldValue(multipartBody, fieldName) {
   return match ? match[1] : null;
 }
 
+/** Reads the running `App` component's live React state directly off its
+    fiber node (T9, e2e/session-reset.spec.js). Needed because the T7
+    session-reset bug's three named fields (`pendingFileName`, `vibe`,
+    `signIdx`) are write-then-immediately-overwritten by the app's own next
+    real action (any new upload resets all three unconditionally), so no
+    DOM text ever exposes their STALE value long enough for a black-box
+    probe to catch — the only genuine way to prove they were reset by
+    sign-out itself, not merely masked by a later action, is to read the
+    component state at the moment right after sign-in, before doing
+    anything else. Walks the fiber tree from `#root`'s container fiber
+    (`__reactContainer$<key>`, React 18's DOM-node backpointer) looking for
+    the class-component fiber whose `stateNode.state` carries `signIdx` —
+    the field unique to `App` among every component this page mounts. */
+async function readAppState(page) {
+  return page.evaluate(() => {
+    var rootEl = document.getElementById('root');
+    var containerKey = Object.keys(rootEl).filter(function (key) {
+      return key.indexOf('__reactContainer$') === 0;
+    })[0];
+    if (!containerKey) return null;
+    var visited = new Set();
+    function findAppFiberState(fiber) {
+      if (!fiber || visited.has(fiber)) return null;
+      visited.add(fiber);
+      if (fiber.stateNode && fiber.stateNode.state && 'signIdx' in fiber.stateNode.state) {
+        return fiber.stateNode.state;
+      }
+      return findAppFiberState(fiber.child) || findAppFiberState(fiber.sibling);
+    }
+    return findAppFiberState(rootEl[containerKey]);
+  });
+}
+
 module.exports = {
   stubFirebaseAuth,
   stubAnalyze,
   tinyJpegBuffer,
   buildAnalysisResult,
   buildVibeContent,
-  extractMultipartFieldValue
+  extractMultipartFieldValue,
+  readAppState
 };

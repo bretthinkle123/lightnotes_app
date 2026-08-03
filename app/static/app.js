@@ -25,8 +25,10 @@
  *     path a real upload takes; that whole capability was later removed
  *     entirely (operator O1), so it is not described here by name anymore
  *   - `analyzing` is now driven by the in-flight fetch promise, not a fixed
- *     timer; the STATUS text feed still cycles every 750ms (unchanged
- *     ticker) while the request is outstanding
+ *     timer; T8 replaced the old cycling six-string status feed with one
+ *     static, honest panel (headline + the four metric families the backend
+ *     really computes) — the 750ms interval survives only as a bounded
+ *     completion-gate backstop (`_analyzeBackstopTicker`), not a text ticker
  *   - an inline `error` stage (`renderErrorBoxContent`) for any `/analyze`
  *     failure — corrupt/oversized/wrong-type (4xx), missing-key (503),
  *     rate-limit (429), or a network failure — always showing the backend's
@@ -216,6 +218,19 @@
   var FORMAT_LINE_STYLE = st('font-family:ui-monospace,Menlo,monospace;font-size:11.5px;color:#a09c94');
   var ANALYZING_WRAP_STYLE = st('display:flex;flex-direction:column;align-items:center;gap:14px;padding:8px 0');
   var STATUS_TEXT_STYLE = st('font-size:15px;font-weight:500;animation:kfPulse 1.6s ease-in-out infinite');
+  // T8's static analyzing panel (plan.md Frontend Part 2): the filename line
+  // and the "Looking at" family list are new elements the design left open
+  // (design-spec.md's CMP-10 was a cycling status line + counter, not this
+  // shape) — reusing the visual language already established by
+  // FORMAT_LINE_STYLE/VIBE_TABS_LABEL_STYLE rather than inventing new
+  // primitives. Deliberately no `animation:` on any of these three — a
+  // permanently-visible block that pulses forever reads worse than the
+  // cycling text it replaces (plan.md "Pulse decision").
+  var ANALYZING_FILENAME_STYLE = st('font-family:ui-monospace,Menlo,monospace;font-size:12px;color:#8a867f');
+  var ANALYZING_LOOKING_AT_WRAP_STYLE = st('display:flex;flex-direction:column;align-items:center;gap:8px;margin-top:2px');
+  var ANALYZING_LOOKING_AT_LABEL_STYLE = st('font-size:10.5px;letter-spacing:2px;text-transform:uppercase;color:#a09c94;font-weight:600');
+  var ANALYZING_FAMILY_LIST_STYLE = st('list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;text-align:left');
+  var ANALYZING_FAMILY_ITEM_STYLE = st('font-size:13px;line-height:1.55;color:#3a3833');
   var HOW_IT_WORKS_OUTER_STYLE = st('max-width:860px;margin:0 auto;padding:40px 40px 70px');
   var HOW_IT_WORKS_GRID_STYLE = st('border-top:1px solid rgba(31,30,28,.1);padding-top:36px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:30px');
   var HOW_IT_WORKS_NUMERAL_STYLE = st('font-family:ui-monospace,Menlo,monospace;font-size:11px;color:#a09c94');
@@ -340,13 +355,61 @@
   //    header docstring.
   // ==========================================================================
 
-  var STATUS = ['Opening {file}…', 'Reading the histogram…', 'Measuring white balance…', 'Checking noise at 100%…', 'Tracing edges & detail…', 'Writing your note…'];
+  // T8's static analyzing panel (plan.md Frontend Part 2, replacing the old
+  // cycling `STATUS` feed): the four metric FAMILIES `_build_user_prompt`
+  // actually sends (app/services/recipe.py), one label per bulleted line in
+  // that prompt — verified by test_analyzing_panel_families_match_the_prompt
+  // so this list can never claim work the backend doesn't do (the old
+  // ticker's `'Checking noise at 100%…'` line named a metric that does not
+  // exist in ImageMetrics and a percentage that was never actually 100%).
+  var ANALYZING_METRIC_FAMILIES = [
+    { label: 'Exposure', detail: 'brightness, and clipping in the highlights and shadows' },
+    { label: 'Contrast', detail: 'the tonal spread across the frame' },
+    { label: 'White balance', detail: 'the colour cast, and how warm or cool it reads' },
+    { label: 'Sharpness', detail: 'edge detail, measured at full resolution' }
+  ];
+
+  // T8's static analyzing panel renders `pendingFileName` (plain `file.name`
+  // off the browser File object) as its own line — a new DISPLAY sink for
+  // untrusted input (plan.md Input surface row 6, threat T2). Defined here in
+  // T7, ahead of that render, so the sink never ships without its guard.
+  // `file.name` is never sanitized client-side (the server's
+  // `sanitize_filename` shapes only the STORED/returned name — it remains
+  // authoritative, ASVS 2.2.2). React renders this as a plain TEXT CHILD —
+  // this file never opts out of React's default escaping anywhere — so
+  // HTML/JS injection is structurally impossible regardless of this
+  // function; the clamp below exists for LAYOUT (a pathological name must
+  // not wreck it) and Trojan-Source / RTL-spoof resistance, not XSS.
+  var DISPLAY_FILE_NAME_MAX_LENGTH = 64;
+  // Strips ASCII control chars (incl. DEL) and the Unicode bidirectional
+  // format/override/isolate characters the "Trojan Source" attack class
+  // abuses (ALM, LRM/RLM, LRE/RLE/PDF/LRO/RLO, LRI/RLI/FSI/PDI) to make a
+  // filename visually read as something other than its real byte sequence.
+  // The set is the FULL Unicode Bidi_Control property, not a subset: U+061C
+  // (ARABIC LETTER MARK) is a bidi control too, and U+200B-U+200D (the
+  // zero-width space/non-joiner/joiner) are invisible code points JS `\s`
+  // does NOT collapse - both would otherwise survive a clamp whose stated
+  // job is that no bidi or invisible code point reaches the DOM.
+  var UNSAFE_DISPLAY_CHAR_PATTERN = /[\u0000-\u001f\u007f\u061c\u200b-\u200d\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+  function displayFileName(rawName) {
+    var cleaned = String(rawName || '')
+      .replace(UNSAFE_DISPLAY_CHAR_PATTERN, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned) return 'your photo';
+    if (cleaned.length <= DISPLAY_FILE_NAME_MAX_LENGTH) return cleaned;
+    return cleaned.slice(0, DISPLAY_FILE_NAME_MAX_LENGTH) + '…';
+  }
 
   // Finding #3 — the minimum time the analyzing spinner shows before results
-  // may replace it (~2 STATUS steps at 750ms), so a fast response doesn't
-  // flash past the animation. This is a floor, never a wait: results appear as
-  // soon as BOTH the response has arrived AND this has elapsed. It is enforced
-  // by a one-shot timer, independent of the status ticker (see runAnalysis).
+  // may replace it, so a fast response doesn't flash the spinner/panel past
+  // the user before they can register it — long enough to read as an
+  // intentional beat, short enough not to feel like a stall on an already-
+  // fast reply. This is a floor, never a wait: results appear as soon as
+  // BOTH the response has arrived AND this has elapsed. It is enforced by a
+  // one-shot timer, independent of the 750ms backstop interval (see
+  // runAnalysis / _beginAnalyzePending).
   var MIN_ANALYZE_ANIMATION_MS = 1400;
 
   var SIGNOFFS = [
@@ -767,6 +830,28 @@
     return parts.length > 1 ? parts[parts.length - 1].toLowerCase() : '';
   }
 
+  // The session-scoped fields, at their initial values (finding-ledger row
+  // 25). The constructor initializer and the sign-out branch of the
+  // onAuthStateChanged handler are the ONLY two consumers; both spread this,
+  // so a new session-scoped field cannot be added to one and forgotten in
+  // the other the way `pendingFileName`/`vibe`/`signIdx` used to drift —
+  // those three survived sign-out into the next sign-in (possibly a
+  // different account on a shared machine), which is exactly the bug this
+  // factory makes structurally impossible to reintroduce.
+  //
+  function initialSessionState() {
+    return {
+      stage: 'idle', copied: false, signIdx: -1,
+      vibe: 'natural', openMenu: null, photoType: 'auto', focalKey: 'auto', lightKey: 'auto',
+      result: null, dragActive: false, errorMessage: null, pendingFileName: null,
+      photosList: [], photosNextCursor: null, photosLoading: false, photosLoaded: false,
+      photosError: null, detailPhotoId: null, detailPhoto: null, detailLoading: false,
+      detailError: null, detailVersionIndex: 0, detailVibe: 'natural', detailRerunBusy: false,
+      detailRerunError: null, detailDeleteBusy: false, detailDeleteError: null,
+      accountConfirmText: '', accountDeleteBusy: false, accountDeleteError: null
+    };
+  }
+
   class App extends React.Component {
     constructor(props) {
       super(props);
@@ -774,7 +859,7 @@
       //        results) | 'error' (inline /analyze failure, T8)
       // result: the AnalysisResult-shaped object driving the letter+clipboard
       //         (null until the first analysis completes)
-      // copied: "Copy these notes" feedback · step: STATUS index while analyzing
+      // copied: "Copy these notes" feedback
       // signIdx: SIGNOFFS index; -1 = not analyzed yet -> per-load random _sign0 is used
       // vibe: results tab key
       // openMenu: which home dropdown is open (null | 'type' | 'focal' | 'light')
@@ -786,8 +871,9 @@
       //            removed entirely in feature-3 T2, operator O1)
       // dragActive: dragover/dragenter tint on the drop box (T8 §1)
       // errorMessage: the backend's safe error.message for the 'error' stage (T8 §4)
-      // pendingFileName: the upload's filename, shown in the analyzing STATUS
-      //                  feed (T8 — replaces the mock's SAMPLES-derived file name)
+      // pendingFileName: the upload's filename, shown as its own line on the
+      //                  analyzing panel (T8 — replaces the mock's
+      //                  SAMPLES-derived file name)
       // reducedMotion: the live prefers-reduced-motion preference (T8 §7)
       // view: the new top-level screen machine (T10), separate from `stage`
       //       (plan.md "Architecture decision — one new top-level view, not
@@ -810,18 +896,10 @@
       //       plan.md's Frontend section places on SCREEN-C). SCREEN-D
       //       (account): accountConfirmText/accountDeleteBusy/
       //       accountDeleteError.
-      this.state = {
-        stage: 'idle', copied: false, step: 0, signIdx: -1,
-        vibe: 'natural', openMenu: null, photoType: 'auto', focalKey: 'auto', lightKey: 'auto', result: null,
-        dragActive: false, errorMessage: null, pendingFileName: null,
+      this.state = Object.assign(initialSessionState(), {
         reducedMotion: readReducedMotionQuery().matches,
-        view: 'loading', user: null, authBusy: false, authError: null,
-        photosList: [], photosNextCursor: null, photosLoading: false, photosLoaded: false, photosError: null,
-        detailPhotoId: null, detailPhoto: null, detailLoading: false, detailError: null,
-        detailVersionIndex: 0, detailVibe: 'natural', detailRerunBusy: false, detailRerunError: null,
-        detailDeleteBusy: false, detailDeleteError: null,
-        accountConfirmText: '', accountDeleteBusy: false, accountDeleteError: null
-      };
+        view: 'loading', user: null, authBusy: false, authError: null
+      });
 
       this.layers = [];   // parallax registry [{rate, el}] — rebuilt each render, moved on scroll
       this.offset = 0;    // last scrollTop, so re-renders reproduce the current parallax offset
@@ -1090,20 +1168,21 @@
         });
       }
 
-      // status ticker: advances the analyzing feedback every 750 ms.
-      // feature-3, T4: ALSO doubles as a bounded self-heal backstop — it
-      // re-checks the completion gate on this existing low-frequency cadence
-      // (plan.md Frontend §4), so a complete-but-not-yet-committed result can
-      // never be permanently stranded. This is deliberately NOT the primary
+      // Analyze completion BACKSTOP (T8 renamed from `_statusTicker`: it no
+      // longer advances any text — that whole cycling feed is gone — but the
+      // 750 ms interval itself must survive). feature-3, T4: this is a
+      // bounded self-heal — it re-checks the completion gate on this
+      // existing low-frequency cadence (plan.md Frontend §4), so a
+      // complete-but-not-yet-committed result can never be permanently
+      // stranded on the spinner. This is deliberately NOT the primary
       // trigger — that stays the macrotask timer / fetch continuation in
       // `_beginAnalyzePending`/`runAnalysis` below, preserving finding #3's
       // "never depend on the ticker" invariant (`_tryFinalizeAnalysis` is a
       // no-op here in the overwhelmingly common case where nothing upstream
       // has gone wrong — it only ever does anything if the primary triggers
       // somehow failed to).
-      this._statusTicker = setInterval(function () {
+      this._analyzeBackstopTicker = setInterval(function () {
         if (self.state.stage !== 'analyzing') return;
-        self.setState(function (s) { return { step: (s.step + 1) % STATUS.length }; });
         self._tryFinalizeAnalysis();
       }, 750);
 
@@ -1129,19 +1208,13 @@
         if (user) {
           self.setState({ user: user, view: 'home', authBusy: false, authError: null });
         } else {
-          // T11 — also clear every history/detail/account field: a
-          // signed-out session must never leak into a later sign-in
-          // (possibly a different account, on a shared machine).
-          self.setState({
-            user: null, view: 'signin', stage: 'idle', result: null, copied: false,
-            step: 0, photoType: 'auto', focalKey: 'auto', lightKey: 'auto',
-            openMenu: null, errorMessage: null, dragActive: false,
-            photosList: [], photosNextCursor: null, photosLoading: false, photosLoaded: false, photosError: null,
-            detailPhotoId: null, detailPhoto: null, detailLoading: false, detailError: null,
-            detailVersionIndex: 0, detailVibe: 'natural', detailRerunBusy: false, detailRerunError: null,
-            detailDeleteBusy: false, detailDeleteError: null,
-            accountConfirmText: '', accountDeleteBusy: false, accountDeleteError: null
-          });
+          // finding-ledger row 25 — the ENTIRE session-scoped reset is one
+          // shared factory (initialSessionState(), defined above the App
+          // class), spread here with ONLY `user`/`view` added on top. This
+          // is what makes `pendingFileName`/`vibe`/`signIdx` reset on
+          // sign-out too: a signed-out session must never leak into a later
+          // sign-in (possibly a different account, on a shared machine).
+          self.setState(Object.assign(initialSessionState(), { user: null, view: 'signin' }));
         }
       });
     }
@@ -1173,7 +1246,7 @@
       if (this._unsubscribeAuth) this._unsubscribeAuth();
       this._timers.forEach(clearTimeout);
       clearTimeout(this._copyTimer);
-      clearInterval(this._statusTicker);
+      clearInterval(this._analyzeBackstopTicker);
       this._clearAnalyzePending(); // finding #3 — drop the completion-gate timer
       clearTimeout(this._finalizeCommitTimer); // feature-3 T4 — drop the deferred finalize commit, if scheduled
     }
@@ -1235,7 +1308,7 @@
       // would never show it. openHistory() refetches from scratch when
       // !photosLoaded, replacing photosList, so this one flag is the whole
       // (minimal) invalidation — no need to also clear photosList/cursor here.
-      this.setState({ stage: 'done', step: 0, signIdx: nextIndex, result: analysisResult, photosLoaded: false });
+      this.setState({ stage: 'done', signIdx: nextIndex, result: analysisResult, photosLoaded: false });
       try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (error) { window.scrollTo(0, 0); }
     }
 
@@ -1264,7 +1337,7 @@
         return;
       }
       this.setState({
-        stage: 'analyzing', step: 0, vibe: 'natural', openMenu: null,
+        stage: 'analyzing', vibe: 'natural', openMenu: null,
         errorMessage: null, pendingFileName: file.name || 'your photo'
       });
       // Finding #3 — arm the two-condition completion gate (response arrived
@@ -1427,7 +1500,7 @@
       // just-analyzed pick can't leak into the next real upload.
       this._clearAnalyzePending(); // finding #3 — no stale completion-gate timer survives a reset
       this.setState({
-        stage: 'idle', copied: false, step: 0, openMenu: null, errorMessage: null,
+        stage: 'idle', copied: false, openMenu: null, errorMessage: null,
         dragActive: false, photoType: 'auto', focalKey: 'auto', lightKey: 'auto'
       });
       try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (error) { window.scrollTo(0, 0); }
@@ -1832,20 +1905,36 @@
       );
     }
 
-    /** T8 §2/§3: the STATUS feed's `{file}` now resolves to the real
-        upload/sample filename (`pendingFileName`) instead of a mock
-        SAMPLES lookup — the ticker itself (componentDidMount) is
-        unchanged, it just keeps cycling for as long as `stage` stays
-        'analyzing', which is now genuinely however long the request takes. */
+    /** T8 (plan.md Frontend Part 2): the static analyzing panel — a fixed
+        headline, the upload's filename (through `displayFileName`'s clamp,
+        AC28), and the four metric families `ANALYZING_METRIC_FAMILIES`
+        mirrors from `_build_user_prompt`, all shown at once for the whole
+        'analyzing' stage. No cycling text, no `n / m` counter — the old
+        six-string status feed looped through its own length every 750ms, so
+        any call slower than 4.5s showed the last entry then the first again,
+        and it claimed work the backend never does ('Checking noise at
+        100%…' — there is no noise metric and metrics never ran at 100%).
+        The 750ms interval that used to drive that cycle survives unchanged
+        as `_analyzeBackstopTicker` (componentDidMount) — this render no
+        longer reads a per-step index, which T8 removed entirely from
+        state. */
     renderAnalyzingBoxContent() {
       var reduced = this.state.reducedMotion;
-      var step = Math.min(this.state.step, STATUS.length - 1);
-      var statusText = STATUS[step].replace('{file}', this.state.pendingFileName || 'your photo');
-      var statusStep = (step + 1) + ' / ' + STATUS.length;
       return h('div', { style: ANALYZING_WRAP_STYLE },
         buildSpinner(reduced),
-        h('div', { key: 'status-text', style: withMotion(STATUS_TEXT_STYLE, reduced) }, statusText),
-        h('div', { key: 'status-step', style: FORMAT_LINE_STYLE }, statusStep + ' · nothing leaves your device')
+        h('div', { key: 'headline', style: withMotion(STATUS_TEXT_STYLE, reduced) }, 'Analyzing uploaded image'),
+        h('div', { key: 'filename', style: ANALYZING_FILENAME_STYLE }, displayFileName(this.state.pendingFileName)),
+        h('div', { key: 'looking-at', style: ANALYZING_LOOKING_AT_WRAP_STYLE },
+          h('div', { key: 'label', style: ANALYZING_LOOKING_AT_LABEL_STYLE }, 'Looking at'),
+          h('ul', { key: 'list', style: ANALYZING_FAMILY_LIST_STYLE },
+            ANALYZING_METRIC_FAMILIES.map(function (family) {
+              return h('li', { key: family.label, style: ANALYZING_FAMILY_ITEM_STYLE },
+                '· ', h('strong', null, family.label), ' — ' + family.detail
+              );
+            })
+          )
+        ),
+        h('div', { key: 'format-line', style: FORMAT_LINE_STYLE }, 'nothing leaves your device')
       );
     }
 

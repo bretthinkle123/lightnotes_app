@@ -34,6 +34,16 @@
 // this file), and the real idle -> analyzing -> done/error state machine.
 // No visibility/focus manipulation anywhere in this file — every handoff
 // must fire entirely on its own.
+//
+// T9 (feature-4-sonnet-panel-sharpness): the spinner-visible/spinner-gone
+// probe text was re-pointed from the old cycling ticker string ('Opening
+// photo.jpg…') to the new STATIC headline ('Analyzing uploaded image').
+// This genuinely strengthens every `toHaveCount(0)` assertion below: the
+// old probe text self-cleared on its own every 750ms as the ticker cycled,
+// so those checks could pass even if the analyzing stage never actually
+// exited (the text was just mid-cycle-absent). The static headline is
+// present for exactly the analyzing stage's duration, so its absence now
+// means the stage genuinely exited.
 const { test, expect } = require('@playwright/test');
 const { stubFirebaseAuth, stubAnalyze, tinyJpegBuffer, buildAnalysisResult } = require('./helpers');
 
@@ -78,7 +88,7 @@ test.describe('analyze -> results handoff', () => {
 
     // The spinner shows almost immediately (well before the stubbed
     // response settles) — proves the analyzing stage actually started.
-    await expect(page.getByText('Opening photo.jpg…')).toBeVisible({ timeout: 2000 });
+    await expect(page.getByText('Analyzing uploaded image')).toBeVisible({ timeout: 2000 });
 
     // The required behavioral contract (AC7): the moment the response is
     // ready the screen switches to results automatically — no tab-switch,
@@ -115,7 +125,7 @@ test.describe('analyze -> error handoff (AC8)', () => {
       timeout: 5000
     });
     // Never an indefinite spinner: the analyzing status text is gone.
-    await expect(page.getByText('Opening photo.jpg…')).toHaveCount(0);
+    await expect(page.getByText('Analyzing uploaded image')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Try another photo' })).toBeVisible();
   });
 
@@ -143,11 +153,11 @@ test.describe('analyze -> error handoff (AC8)', () => {
     await expect(page.locator('[data-screen-label="Home"]')).toBeVisible();
     await uploadTestPhoto(page);
 
-    await expect(page.getByText('Opening photo.jpg…')).toBeVisible({ timeout: 2000 });
+    await expect(page.getByText('Analyzing uploaded image')).toBeVisible({ timeout: 2000 });
     await expect(page.getByText('ANTHROPIC_API_KEY is not configured; analysis cannot proceed.')).toBeVisible({
       timeout: ANALYZE_STUB_DELAY_MS + 4000
     });
-    await expect(page.getByText('Opening photo.jpg…')).toHaveCount(0);
+    await expect(page.getByText('Analyzing uploaded image')).toHaveCount(0);
   });
 
   test('a SLOW network failure (fetch rejects, no backend response at all) exits the spinner into the visible error state', async ({ page }) => {
@@ -168,10 +178,10 @@ test.describe('analyze -> error handoff (AC8)', () => {
     await expect(page.locator('[data-screen-label="Home"]')).toBeVisible();
     await uploadTestPhoto(page);
 
-    await expect(page.getByText('Opening photo.jpg…')).toBeVisible({ timeout: 2000 });
+    await expect(page.getByText('Analyzing uploaded image')).toBeVisible({ timeout: 2000 });
     await expect(page.getByText('Couldn’t reach the analyzer. Check your connection and try again.')).toBeVisible({
       timeout: ANALYZE_STUB_DELAY_MS + 4000
     });
-    await expect(page.getByText('Opening photo.jpg…')).toHaveCount(0);
+    await expect(page.getByText('Analyzing uploaded image')).toHaveCount(0);
   });
 });

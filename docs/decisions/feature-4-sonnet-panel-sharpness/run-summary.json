@@ -1,0 +1,108 @@
+{
+  "generated_at": "2026-08-03T02:48:18Z",
+  "assurance": "standard",
+  "stages": {
+    "debugging": {
+      "invocations": 8,
+      "attempts_max": 5,
+      "caps": 2,
+      "models": [
+        "opus"
+      ],
+      "last_status": "pass"
+    },
+    "deployment": {
+      "invocations": 9,
+      "attempts_max": 5,
+      "caps": 0,
+      "models": [
+        "sonnet"
+      ],
+      "last_status": "pass"
+    },
+    "design-spec": {
+      "invocations": 1,
+      "attempts_max": 1,
+      "caps": 0,
+      "models": [
+        "opus"
+      ],
+      "last_status": "pass"
+    },
+    "documentation": {
+      "invocations": 9,
+      "attempts_max": 6,
+      "caps": 3,
+      "models": [
+        "sonnet"
+      ],
+      "last_status": "pass"
+    },
+    "implementation": {
+      "invocations": 52,
+      "attempts_max": 21,
+      "caps": 15,
+      "models": [
+        "sonnet"
+      ],
+      "last_status": "pass"
+    },
+    "plan-audit": {
+      "invocations": 8,
+      "attempts_max": 4,
+      "caps": 1,
+      "models": [
+        "sonnet"
+      ],
+      "last_status": "pass"
+    },
+    "planning": {
+      "invocations": 11,
+      "attempts_max": 5,
+      "caps": 1,
+      "models": [
+        "opus"
+      ],
+      "last_status": "pass"
+    },
+    "security": {
+      "invocations": 16,
+      "attempts_max": 10,
+      "caps": 2,
+      "models": [
+        "opus"
+      ],
+      "last_status": "clean"
+    },
+    "testing": {
+      "invocations": 17,
+      "attempts_max": 8,
+      "caps": 3,
+      "models": [
+        "sonnet"
+      ],
+      "last_status": "pass"
+    }
+  },
+  "totals": {
+    "log_lines": 131,
+    "capped_lines": 27,
+    "loop_cap_events": 2,
+    "suspected_underlog": 0
+  },
+  "models_used": [
+    "opus",
+    "sonnet"
+  ],
+  "first_pass_clean": false,
+  "post_deploy_remediation": {
+    "lines": 95,
+    "caps": 24,
+    "branches": [
+      "feature-2-accounts-photo-history",
+      "feature-3-analysis-flow",
+      "feature-4-sonnet-panel-sharpness",
+      "fix/feature-2-live-findings"
+    ]
+  }
+}

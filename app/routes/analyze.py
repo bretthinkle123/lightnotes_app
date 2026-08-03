@@ -170,7 +170,7 @@ async def analyze(
     photos.ensure_owner_has_capacity(claims.uid)
 
     decoded = decode_image(image_bytes, file.filename or "")
-    metrics = compute_metrics(decoded.rgb)
+    metrics = compute_metrics(decoded.rgb, full_res=decoded.full_res)
     result = generate_analysis(
         metrics,
         shot_context.focal,

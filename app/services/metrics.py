@@ -16,16 +16,53 @@ source. Specifically **not verified against the reference**:
   the reference.
 - The highlight/shadow clip thresholds (``L >= 250`` / ``L <= 5``) — a
   conventional near-saturation band, not a value read from the reference.
-- The sharpness normalization (Laplacian variance divided by the image's
-  long edge in pixels) — a reasonable size-normalization choice so the same
-  physical detail doesn't score differently across different downscaled
-  aspect ratios, not a formula read from the reference.
 - The white-balance CCT hint is explicitly labeled **approximate**: without
   true CIE xy chromaticity coordinates (which this pipeline never computes —
   only gray-world RGB channel ratios), an exact correlated-color-temperature
   calculation (e.g. McCamy's formula) is not possible. The hint below is a
   simple linear heuristic over the red/blue-vs-green ratios, not a
-  colorimetric CCT.
+  colorimetric CCT — unchanged by Part 3, and just as approximate as it
+  always was; the full-resolution work below does not touch it.
+
+PART 3 DEVIATION NOTE (plan.md Decision B — required by AC25): the
+full-resolution sharpness/clipping pass this feature adds (below) is its own
+set of deliberate, disclosed sampling choices — a bounded approximation
+scheme, not a reconciliation against the reference implementation either:
+
+- **Sharpness is SAMPLED, not exhaustive.** ``compute_full_res_metrics``
+  examines a deduplicated grid of at most 3x3 = 9 full-resolution
+  ``SHARPNESS_TILE_PX = 512`` px tiles (corners, edge midpoints, centre via
+  ``_tile_bounds``) — never the whole frame. This is a deliberate,
+  constant-memory tradeoff (AC18's DoS mitigation), not a claim that every
+  pixel was inspected.
+- **The tiles combine by MAX, not mean.** ``max`` answers "is anything in
+  this frame sharp" — a photographer's "did I hit focus" is a property of
+  the subject, not the frame average; a tack-sharp eye against a soft
+  background should not read as soft. Accepted tradeoff, disclosed rather
+  than hidden: ``max`` is the most outlier-sensitive combiner available —
+  one tile containing a specular edge or high-ISO noise can read sharp on a
+  genuinely missed-focus shot. A percentile combiner (p90) is the documented
+  refinement path, not attempted here.
+- **Clipping is an EXACT whole-frame census, not sampled** — unlike
+  sharpness. ``_clipping_percentages`` accumulates over
+  ``CLIP_CHUNK_PIXELS``-bounded row bands purely to keep memory bounded;
+  every pixel is still counted, so no spatial sampling trades one
+  systematic undercount (downscale averaging) for another (missed regions).
+- **``sharpness_index`` is RETIRED, not redefined** (plan.md Decision B,
+  AC23): once the sharpness pass moved to fixed 512 px tiles, the
+  size-normalization divisor that field used to apply became functionally constant
+  across nearly every real upload, so the field had become a pure rescale of
+  ``lap_var`` presented to Claude as if it were a second, independent
+  measurement — the exact "confident prose that doesn't mean what its name
+  says" defect this feature exists to fix elsewhere. Retiring it removes a
+  claim; inventing a new normalization would only add one.
+- **The prompt's clipping precision has a disclosed floor.**
+  ``app/services/recipe.py``'s ``%.1f`` formatting means any true clipping
+  percentage below 0.05% (about 12,000 pixels on a 24 MP frame) renders as
+  ``0.0%`` regardless of how precisely the full-resolution census measured
+  it. Left unchanged this run — widening that precision is its own
+  prompt-shape change with no evidence yet that it matters — but named here
+  rather than silently inherited.
 
 ``tests/test_metrics.py`` therefore asserts **behavioral** properties
 (relative ordering — sharp beats blurred; sign — warm casts read positive,
@@ -61,12 +98,26 @@ CCT_MAX_KELVIN = 15000.0
 # (no scipy/cv2 dependency — numpy is the only pinned math dependency).
 _LAPLACIAN_CENTER_WEIGHT = 4
 
+# --- Full-resolution pass (plan.md Part 3) ---------------------------------
+# Peak memory for the full-res sharpness/clipping pass must be a CONSTANT,
+# independent of source image size — the naive alternative (a full-frame
+# Laplacian at MAX_IMAGE_PIXELS) is a multi-GB single-process allocation on a
+# route any signed-in user can reach (STRIDE Denial of Service, threat D1).
+# A 3x3 grid of 512px tiles bounds the sharpness pass; CLIP_CHUNK_PIXELS-sized
+# blocks (bounded on BOTH axes, so an extreme aspect ratio cannot defeat it)
+# bound the clipping census. See compute_full_res_metrics below.
+SHARPNESS_TILE_PX = 512
+SHARPNESS_TILE_GRID = 3  # 3x3: fractions 0 / 0.5 / 1.0 along each axis
+CLIP_CHUNK_PIXELS = 1_000_000
+
 _EPSILON = 1e-6  # guards every division below against a true zero denominator
 
 
 @dataclass(frozen=True)
 class ImageMetrics:
-    """The four objective, locally-computed metrics for one analyzed photo.
+    """The four objective, locally-computed metrics for one analyzed photo —
+    exactly the 12 fields sent to Claude (plan.md Decision B: `sharpness_index`
+    retired — see `compute_full_res_metrics`'s docstring for why).
 
     Every field is a plain finite number — this is the exact shape that
     crosses the outbound boundary to Claude (app/services/recipe.py); no
@@ -89,22 +140,52 @@ class ImageMetrics:
     cct_hint_kelvin: float
     # Sharpness
     lap_var: float
-    sharpness_index: float
 
 
-def compute_metrics(rgb: np.ndarray) -> ImageMetrics:
-    """Compute all four metrics from a decoded RGB array in a single pass.
+@dataclass(frozen=True)
+class FullResMetrics:
+    """The three measurements that MUST run on full-resolution pixels rather
+    than the downscaled array (plan.md Part 3 / Decision B) — downscaling
+    destroys exactly the signal both depend on: high-frequency detail for
+    ``lap_var``, and small blown speculars for the clipping percentages.
+
+    Produced by ``compute_full_res_metrics`` under a constant, source-size
+    -independent memory bound (AC18) — never a full-frame Laplacian.
+    """
+
+    lap_var: float
+    clipped_highlights_pct: float
+    clipped_shadows_pct: float
+
+
+def compute_metrics(rgb: np.ndarray, full_res: FullResMetrics | None = None) -> ImageMetrics:
+    """Compute all metrics from a decoded RGB array in a single pass.
 
     The luma array is computed once here and threaded into each metric
     group — the plan's "computed once" mandate (metrics are never re-run
     per vibe; each vibe re-voices this one computation).
+
+    ``full_res`` carries the sharpness/clipping figures measured on
+    full-resolution pixels before any downscale (plan.md Part 3). When
+    omitted, it is derived from `rgb` itself via ``compute_full_res_metrics``
+    — there is exactly one formula, never a second fallback definition — which
+    is also what keeps every pre-Part-3 test fixture (passed directly, never
+    downscaled) behaviorally identical to today's output.
     """
     luma = _compute_luma(rgb)
-    exposure = _compute_exposure(luma)
+    if full_res is None:
+        full_res = compute_full_res_metrics(rgb)
+    exposure_levels = _compute_exposure_levels(luma)
     contrast = _compute_contrast(luma)
     white_balance = _compute_white_balance(rgb, luma)
-    sharpness = _compute_sharpness(luma)
-    return ImageMetrics(**exposure, **contrast, **white_balance, **sharpness)
+    return ImageMetrics(
+        **exposure_levels,
+        clipped_highlights_pct=full_res.clipped_highlights_pct,
+        clipped_shadows_pct=full_res.clipped_shadows_pct,
+        **contrast,
+        **white_balance,
+        lap_var=full_res.lap_var,
+    )
 
 
 def _compute_luma(rgb: np.ndarray) -> np.ndarray:
@@ -113,24 +194,20 @@ def _compute_luma(rgb: np.ndarray) -> np.ndarray:
     return 0.2126 * red + 0.7152 * green + 0.0722 * blue
 
 
-def _compute_exposure(luma: np.ndarray) -> dict:
-    """Mean brightness, a suggested exposure-stops offset toward mid-gray,
-    and the highlight/shadow clipping percentages."""
+def _compute_exposure_levels(luma: np.ndarray) -> dict:
+    """Mean brightness and a suggested exposure-stops offset toward mid-gray.
+
+    The clipping percentages used to live here too, computed from the same
+    (downscaled) luma array. Part 3 moves them to ``compute_full_res_metrics``
+    — downscaling systematically undercounts small blown speculars, so they
+    now come from full-resolution pixels instead (plan.md Part 3 / AC17).
+    """
     mean_luma_255 = float(luma.mean())
     ev_offset = np.log2(MID_GRAY_TARGET_255 / max(mean_luma_255, _EPSILON))
     ev_offset = float(np.clip(ev_offset, -EV_OFFSET_BOUND, EV_OFFSET_BOUND))
-    total_pixels = luma.size
-    clipped_highlights_pct = float(
-        100.0 * np.count_nonzero(luma >= HIGHLIGHT_CLIP_THRESHOLD) / total_pixels
-    )
-    clipped_shadows_pct = float(
-        100.0 * np.count_nonzero(luma <= SHADOW_CLIP_THRESHOLD) / total_pixels
-    )
     return {
         "mean_luma": mean_luma_255 / 255.0,
         "ev_offset": ev_offset,
-        "clipped_highlights_pct": clipped_highlights_pct,
-        "clipped_shadows_pct": clipped_shadows_pct,
     }
 
 
@@ -172,17 +249,6 @@ def _compute_white_balance(rgb: np.ndarray, luma: np.ndarray) -> dict:
     }
 
 
-def _compute_sharpness(luma: np.ndarray) -> dict:
-    """Variance of the Laplacian of luma (the classic focus measure) plus a
-    size-normalized index so the same physical detail reads consistently
-    across different downscaled aspect ratios."""
-    laplacian = _laplacian(luma)
-    lap_var = float(laplacian.var())
-    long_edge_px = max(luma.shape[0], luma.shape[1])
-    sharpness_index = lap_var / max(long_edge_px, 1)
-    return {"lap_var": lap_var, "sharpness_index": sharpness_index}
-
-
 def _laplacian(luma: np.ndarray) -> np.ndarray:
     """Discrete 4-neighbor Laplacian via edge-replicated padding + slicing —
     equivalent to convolving with [[0,1,0],[1,-4,1],[0,1,0]], with no
@@ -195,3 +261,120 @@ def _laplacian(luma: np.ndarray) -> np.ndarray:
         + padded[1:-1, 2:]
         - _LAPLACIAN_CENTER_WEIGHT * padded[1:-1, 1:-1]
     )
+
+
+# --- Full-resolution pass (plan.md Part 3) ---------------------------------
+
+
+def compute_full_res_metrics(rgb: np.ndarray) -> FullResMetrics:
+    """Measure sharpness and highlight/shadow clipping on full-resolution
+    pixels, under a memory bound that is a CONSTANT independent of source
+    image size (AC18) — never a full-frame Laplacian or a single materialized
+    full-frame luma array.
+
+    Two deliberately different sampling schemes, because the two metrics are
+    different kinds of measurement (plan.md Part 3):
+
+    - Sharpness is a frequency-band property: any full-res region preserves
+      it, so a fixed grid of tiles is sound — see ``_max_tile_lap_var``.
+    - Clipping is a whole-frame census, not a frequency property: sampling it
+      spatially would trade one systematic undercount (downscale averaging)
+      for another (missed regions) — see ``_clipping_percentages``, which is
+      exact, just chunked to bound memory.
+    """
+    lap_var = _max_tile_lap_var(rgb)
+    clipped_highlights_pct, clipped_shadows_pct = _clipping_percentages(rgb)
+    return FullResMetrics(
+        lap_var=lap_var,
+        clipped_highlights_pct=clipped_highlights_pct,
+        clipped_shadows_pct=clipped_shadows_pct,
+    )
+
+
+def _tile_bounds(
+    height: int, width: int, tile_px: int = SHARPNESS_TILE_PX, grid: int = SHARPNESS_TILE_GRID
+) -> list[tuple[int, int, int, int]]:
+    """Return a deduplicated grid of ``(top, left, tile_height, tile_width)``
+    crops at fractions 0 / 0.5 / 1.0 along each axis (corners, edges, centre),
+    each tile clamped to ``min(tile_px, dim)`` so an image smaller than one
+    tile collapses to a single whole-image tile instead of nine duplicates.
+    """
+    tile_height = min(tile_px, height)
+    tile_width = min(tile_px, width)
+    row_starts = _axis_tile_starts(height, tile_height, grid)
+    col_starts = _axis_tile_starts(width, tile_width, grid)
+    unique_positions = {(top, left) for top in row_starts for left in col_starts}
+    return sorted((top, left, tile_height, tile_width) for top, left in unique_positions)
+
+
+def _axis_tile_starts(dimension: int, tile_dimension: int, grid: int) -> list[int]:
+    """The set of tile start offsets along one axis: fractions 0/0.5/.../1.0
+    of the available slack, deduplicated so a degenerate axis (where the
+    tile already fills the dimension) yields exactly one start."""
+    available_slack = max(dimension - tile_dimension, 0)
+    fractions = [step / (grid - 1) for step in range(grid)] if grid > 1 else [0.0]
+    return sorted({round(fraction * available_slack) for fraction in fractions})
+
+
+def _max_tile_lap_var(rgb: np.ndarray) -> float:
+    """Laplacian variance of luma, maxed across a bounded grid of
+    full-resolution tiles.
+
+    ``max`` (not ``mean``) is the deliberate combiner: it answers "is
+    anything in this frame sharp", which is what a photographer means by
+    "did I hit focus" — focus is a property of the subject, not the frame.
+    Accepted tradeoff (Q1 note): this is the most outlier-sensitive combiner,
+    disclosed as a deliberate, unverified choice.
+    """
+    height, width = rgb.shape[:2]
+    tile_variances = []
+    for top, left, tile_height, tile_width in _tile_bounds(height, width):
+        tile_rgb = rgb[top : top + tile_height, left : left + tile_width]
+        tile_luma = _compute_luma(tile_rgb)
+        tile_variances.append(float(_laplacian(tile_luma).var()))
+    return max(tile_variances) if tile_variances else 0.0
+
+
+def _clipping_percentages(rgb: np.ndarray) -> tuple[float, float]:
+    """Exact whole-frame highlight/shadow clipping census, accumulated over
+    ``CLIP_CHUNK_PIXELS``-bounded blocks so peak allocation never grows
+    with source size (AC17/AC18) — the count is exact, only the memory used
+    to compute it is bounded. The block is bounded on **both** axes, so the
+    bound holds for extreme aspect ratios too (a single row of a very wide
+    frame can itself exceed the chunk budget — see below).
+
+    Reuses ``_compute_luma`` (the same Rec. 709 definition the rest of the
+    module uses) rather than a cheaper approximation: the clip thresholds are
+    defined against that specific luma, and a second definition in this
+    module would be a correctness hazard for a two-decimal-percent metric.
+    """
+    height, width = rgb.shape[:2]
+    total_pixels = height * width
+    if total_pixels == 0:
+        return 0.0, 0.0
+
+    # BOTH axes must be bounded, not just the row count. `rows_per_chunk`
+    # floors at 1, so on an extreme-aspect frame (width > CLIP_CHUNK_PIXELS —
+    # e.g. a legal 1 x 100,000,000 px upload, a ~57 KB PNG that passes both the
+    # 50 MB byte cap and the 100 M pixel cap) a SINGLE row is already larger
+    # than the whole chunk budget, and the band's float64 luma copies would
+    # scale with the frame — reopening threat D1 the chunking exists to close.
+    # Chunking the column axis too makes the block area <= CLIP_CHUNK_PIXELS
+    # for every shape: when width <= CLIP_CHUNK_PIXELS, `cols_per_chunk` is
+    # >= width, so normal frames take exactly one column band and behave
+    # identically to a row-only walk (same buffers, same iteration count).
+    rows_per_chunk = max(1, CLIP_CHUNK_PIXELS // max(width, 1))
+    cols_per_chunk = max(1, CLIP_CHUNK_PIXELS // rows_per_chunk)
+    highlight_pixel_count = 0
+    shadow_pixel_count = 0
+    for row_start in range(0, height, rows_per_chunk):
+        row_end = min(row_start + rows_per_chunk, height)
+        for col_start in range(0, width, cols_per_chunk):
+            col_end = min(col_start + cols_per_chunk, width)
+            band_luma = _compute_luma(rgb[row_start:row_end, col_start:col_end])
+            highlight_pixel_count += int(np.count_nonzero(band_luma >= HIGHLIGHT_CLIP_THRESHOLD))
+            shadow_pixel_count += int(np.count_nonzero(band_luma <= SHADOW_CLIP_THRESHOLD))
+
+    clipped_highlights_pct = 100.0 * highlight_pixel_count / total_pixels
+    clipped_shadows_pct = 100.0 * shadow_pixel_count / total_pixels
+    return clipped_highlights_pct, clipped_shadows_pct

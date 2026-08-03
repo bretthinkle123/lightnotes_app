@@ -19,6 +19,8 @@ import numpy as np
 import rawpy
 from PIL import Image, UnidentifiedImageError
 
+from app.services.metrics import FullResMetrics, compute_full_res_metrics
+
 # 50 MB, enforced while streaming the read — never buffer more than this
 # before rejecting an oversized upload.
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -27,8 +29,12 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 # metadata before the full pixel buffer is materialized).
 MAX_IMAGE_PIXELS = 100_000_000
 
-# Metrics run on a downscaled array, never full resolution — bounds CPU/RAM
-# for the metric pass regardless of the source image's size.
+# The AGGREGATE metrics (exposure, contrast, white balance) run on a
+# downscaled array — bounds CPU/RAM for that pass regardless of the source
+# image's size. Sharpness and clipping are the two exceptions (plan.md Part
+# 3): they run on full-resolution pixels instead, under their OWN separate,
+# constant memory bound (tiles + chunked row bands — see
+# app/services/metrics.py::compute_full_res_metrics), not this downscale.
 TARGET_LONG_EDGE_PX = 1024
 
 RAW_EXTENSIONS = {"nef", "cr3", "arw", "dng"}
@@ -62,10 +68,16 @@ class ImageTooLargeError(ValueError):
 
 @dataclass(frozen=True)
 class DecodedImage:
-    """A decoded, downscaled RGB pixel array ready for the metrics pass."""
+    """A decoded, downscaled RGB pixel array ready for the metrics pass, plus
+    the full-resolution sharpness/clipping figures measured before the
+    downscale ran (plan.md Part 3) — carried here rather than changing
+    `compute_metrics`'s required signature (2 app/ call sites vs. 19 test
+    call sites that legitimately mean "compute everything from this array").
+    """
 
     rgb: np.ndarray
     source_extension: str
+    full_res: FullResMetrics
 
 
 def sanitize_filename(raw_filename: str | None) -> str:
@@ -119,13 +131,23 @@ async def read_upload_within_cap(upload_file) -> bytes:
 
 
 def decode_image(image_bytes: bytes, filename: str) -> DecodedImage:
-    """Decode upload bytes into a downscaled RGB array.
+    """Decode upload bytes into a downscaled RGB array, plus the
+    full-resolution sharpness/clipping figures measured before the downscale.
 
     Dispatches by file extension: RAW formats (NEF/CR3/ARW/DNG) via
     rawpy/LibRaw, JPEG/PNG via Pillow. Any decode failure — corrupt bytes, an
     unsupported extension, or a pixel-bomb — raises one of this module's
     domain errors instead of letting the native decoder's exception (or a
     crash) reach the caller.
+
+    `compute_full_res_metrics` runs on the full-resolution `rgb` array BEFORE
+    `_downscale` — sharpness (high-frequency detail) and clipping (small
+    blown speculars) are exactly the signal a downscale destroys (plan.md
+    Part 3). It runs under its own constant, source-size-independent memory
+    bound (tiles + chunked row bands — see app/services/metrics.py), so this
+    does not reopen the memory guard `_downscale` exists for. The full-res
+    `rgb` local goes out of scope once this function returns: compute, keep
+    the numbers, drop the pixels.
     """
     extension = extension_of(filename)
     if extension in RAW_EXTENSIONS:
@@ -134,7 +156,8 @@ def decode_image(image_bytes: bytes, filename: str) -> DecodedImage:
         rgb = _decode_raster(image_bytes)
     else:
         raise UnsupportedImageError(f"Unsupported file type: '{extension or 'unknown'}'.")
-    return DecodedImage(rgb=_downscale(rgb), source_extension=extension)
+    full_res = compute_full_res_metrics(rgb)
+    return DecodedImage(rgb=_downscale(rgb), source_extension=extension, full_res=full_res)
 
 
 def _reject_if_over_pixel_cap(width: int, height: int) -> None:
@@ -181,8 +204,11 @@ def _decode_raster(image_bytes: bytes) -> np.ndarray:
 def _downscale(rgb: np.ndarray, target_long_edge_px: int = TARGET_LONG_EDGE_PX) -> np.ndarray:
     """Downscale an RGB array so neither edge exceeds target_long_edge_px.
 
-    Metrics never run on full-resolution pixels — this bounds CPU/RAM for
-    the metric pass regardless of the source image's native resolution.
+    Bounds CPU/RAM for the AGGREGATE metric pass (exposure, contrast, white
+    balance) regardless of the source image's native resolution. Sharpness
+    and clipping no longer run on this downscaled array (plan.md Part 3) —
+    they are measured on full-resolution pixels by `compute_full_res_metrics`
+    before this function is ever called.
     """
     height, width = rgb.shape[:2]
     long_edge = max(height, width)
