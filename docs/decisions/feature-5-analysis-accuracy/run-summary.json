@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-08-12T00:43:07Z",
+  "generated_at": "2026-08-12T02:30:23Z",
   "assurance": "standard",
   "stages": {
     "debugging": {
@@ -12,7 +12,7 @@
       "last_status": "pass"
     },
     "deployment": {
-      "invocations": 11,
+      "invocations": 12,
       "attempts_max": 5,
       "caps": 0,
       "models": [
@@ -30,9 +30,9 @@
       "last_status": "pass"
     },
     "documentation": {
-      "invocations": 10,
+      "invocations": 13,
       "attempts_max": 6,
-      "caps": 3,
+      "caps": 4,
       "models": [
         "sonnet"
       ],
@@ -66,7 +66,7 @@
       "last_status": "pass"
     },
     "security": {
-      "invocations": 19,
+      "invocations": 20,
       "attempts_max": 10,
       "caps": 2,
       "models": [
@@ -75,7 +75,7 @@
       "last_status": "clean"
     },
     "testing": {
-      "invocations": 19,
+      "invocations": 20,
       "attempts_max": 8,
       "caps": 4,
       "models": [
@@ -85,9 +85,9 @@
     }
   },
   "totals": {
-    "log_lines": 148,
-    "capped_lines": 29,
-    "loop_cap_events": 2,
+    "log_lines": 154,
+    "capped_lines": 30,
+    "loop_cap_events": 4,
     "suspected_underlog": 0
   },
   "models_used": [
@@ -96,9 +96,10 @@
   ],
   "first_pass_clean": false,
   "post_deploy_remediation": {
-    "lines": 112,
-    "caps": 26,
+    "lines": 118,
+    "caps": 27,
     "branches": [
+      "ci-fix/h2-cve-and-deps-floor",
       "feature-2-accounts-photo-history",
       "feature-3-analysis-flow",
       "feature-4-sonnet-panel-sharpness",
