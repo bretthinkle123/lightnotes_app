@@ -220,6 +220,23 @@ jobs:
         # "broken scan step", never blend into "dependency findings" — the 127 above was
         # misread for two features while it masked a real CVE. Findings (exit 1 + a
         # parseable result) and malfunction (anything else) now fail with distinct errors.
+        #
+        # THE B6 FLOOR IS APPLIED HERE, IN CODE (feature-5 ci-fix). This step's name has
+        # always claimed "CVSS >= 7.0 fails", but it used to fail on ANY unwaived finding —
+        # osv-scanner exits 1 on everything and only osv-scanner.toml ignores were honored.
+        # That diverged from the LOCAL security gate, which reads osv_max_cvss and treats
+        # < 7.0 as non-blocking, so CI could block a merge the loop's own GREEN predicate
+        # had already passed — breaking the loop-exit == gate equivalence the pipeline is
+        # built on. It also meant the floor was hand-maintained per-CVE: osv-scanner.toml
+        # carries a pytest entry whose stated reason is literally "below the 7.0 CVSS
+        # deploy-gate floor". Every newly-published below-floor advisory against ANY
+        # dependency blocked the next merge until someone added another ignore by hand.
+        # Now the floor is computed. osv-scanner.toml stays for genuine per-vuln waivers
+        # (reachability, dev-only tooling), not for re-stating the floor.
+        #
+        # Fails CLOSED on unknown severity: a finding whose max_severity is absent or
+        # unparseable is treated as >= the floor, because "no CVSS yet" is a fresh
+        # advisory, not a safe one.
         run: |
           set +e
           docker run --rm -v "$PWD:/src" -w /src \
@@ -229,9 +246,27 @@ jobs:
           set -e
           if [ "$rc" -eq 0 ]; then echo "OSV clean"; exit 0; fi
           if [ "$rc" -eq 1 ] && jq -e . osv-result.json >/dev/null 2>&1; then
-            echo "::error::OSV found vulnerabilities (unwaived by osv-scanner.toml):"
-            jq -r '[.results[]?.packages[]?.vulnerabilities[]?.id] | unique | .[]' osv-result.json
-            exit 1
+            FLOOR=7.0
+            # One row per finding group: "<max_severity-or-empty><TAB><comma-joined ids>"
+            jq -r '.results[]?.packages[]? as $p
+                   | $p.groups[]?
+                   | "\(.max_severity // "")\t\($p.package.name)@\($p.package.version)\t\(.ids | join(","))"' \
+                   osv-result.json > osv-groups.tsv
+            AT_OR_ABOVE=$(awk -F'\t' -v f="$FLOOR" \
+              '{ if ($1 == "" || $1+0 >= f) print }' osv-groups.tsv)
+            BELOW=$(awk -F'\t' -v f="$FLOOR" \
+              '{ if ($1 != "" && $1+0 < f) print }' osv-groups.tsv)
+            if [ -n "$BELOW" ]; then
+              echo "::warning::OSV findings BELOW the ${FLOOR} CVSS floor (reported, not blocking — same disposition as the local security gate):"
+              echo "$BELOW" | while IFS=$'\t' read -r sev pkg ids; do echo "  CVSS $sev  $pkg  $ids"; done
+            fi
+            if [ -n "$AT_OR_ABOVE" ]; then
+              echo "::error::OSV found vulnerabilities at or above the ${FLOOR} CVSS floor (unwaived by osv-scanner.toml; blank CVSS fails closed):"
+              echo "$AT_OR_ABOVE" | while IFS=$'\t' read -r sev pkg ids; do echo "  CVSS ${sev:-unknown}  $pkg  $ids"; done
+              exit 1
+            fi
+            echo "OSV: findings present but all below the ${FLOOR} CVSS floor — not blocking."
+            exit 0
           fi
           echo "::error::OSV scanner MALFUNCTION (exit $rc, no parseable result) — a broken scan step, NOT a findings failure; fix the step, do not read this as dependency state (M4pp-A9)"
           exit "$rc"
