@@ -19,6 +19,7 @@ from app.services.decode import (
     read_upload_within_cap,
     sanitize_filename,
 )
+from app.services.exif import ExifData
 from app.services.metrics import FullResMetrics, compute_metrics
 from app.services.recipe import _build_user_prompt
 from tests.conftest import FakeUploadFile
@@ -371,3 +372,74 @@ def test_small_speculars_survive_the_full_res_clipping_census():
     prompt = _build_user_prompt(metrics_with_full_res, "auto", "auto", "auto")
     assert f"clipped_highlights={full_res_pct:.1f}%" in prompt
     assert "clipped_highlights=0.0%" not in prompt
+
+
+# ---------------------------------------------------------------------------
+# feature-5 T2 — DecodedImage.exif, populated on both decode paths (AC12/AC13)
+# ---------------------------------------------------------------------------
+
+
+def test_decode_populates_exif_on_the_raster_path(full_exif_jpeg_bytes):
+    """AC8 (wiring half): decode_image carries a fully-populated ExifData on
+    DecodedImage.exif for a JPEG upload, extracted via the same bytes/
+    extension decode_image already has in hand — no second read of the
+    upload, no second dispatch."""
+    result = decode_image(full_exif_jpeg_bytes, "photo.jpg")
+
+    assert result.exif.iso == 400
+    assert result.exif.metering_mode == "center-weighted"
+    assert result.exif.flash_fired is True
+
+
+def test_decode_populates_exif_on_the_raw_path(monkeypatch, raw_shaped_tiff_bytes):
+    """AC9 (wiring half): decode_image carries a fully-populated ExifData on
+    the RAW dispatch path too. Pixel decode is monkeypatched (rawpy needs a
+    genuine RAW bitstream — see this file's RAW fixture note), but the
+    EXIF extraction runs for real against `raw_shaped_tiff_bytes` — the
+    same TIFF-shaped bytes app/services/exif.py's fallback rung is tested
+    against directly in tests/test_exif.py."""
+    monkeypatch.setattr(
+        "app.services.decode.rawpy.imread", lambda file_obj: _FakeRawPy(64, 48)
+    )
+
+    result = decode_image(raw_shaped_tiff_bytes, "photo.nef")
+
+    assert result.source_extension == "nef"
+    assert result.exif.iso == 400
+    assert result.exif.f_number == pytest.approx(2.8)
+    assert result.exif.metering_mode == "center-weighted"
+
+
+def test_decode_with_no_exif_yields_all_none(tiny_jpeg_bytes):
+    """AC12: absent EXIF is the normal case — decode_image still returns a
+    fully-populated DecodedImage, just with an empty exif record."""
+    result = decode_image(tiny_jpeg_bytes, "photo.jpg")
+
+    assert result.exif == ExifData()
+    assert result.rgb.ndim == 3
+
+
+def test_decode_unaffected_when_exif_extraction_raises_internally(monkeypatch, tiny_jpeg_bytes):
+    """AC13: a failure deep inside EXIF extraction degrades to an empty
+    ExifData (app/services/exif.py's own degrade-never-fail contract) and
+    leaves decode_image's other work — the decoded pixels and the full-res
+    sharpness/clipping pass — completely unaffected. Patches
+    app.services.exif._read_exif_sub_ifd (not decode.py's own call site) so
+    this proves the INTEGRATION of exif.py's existing guarantee through
+    decode.py, rather than adding a second, redundant safety net here."""
+    import app.services.exif as exif_module
+
+    baseline = decode_image(tiny_jpeg_bytes, "photo.jpg")
+
+    def _raise(*_args, **_kwargs):
+        raise RuntimeError("simulated hostile IFD parse failure")
+
+    monkeypatch.setattr(exif_module, "_read_exif_sub_ifd", _raise)
+
+    result = decode_image(tiny_jpeg_bytes, "photo.jpg")
+
+    assert result.exif == ExifData()
+    assert result.rgb.shape == baseline.rgb.shape
+    assert np.array_equal(result.rgb, baseline.rgb)
+    assert isinstance(result.full_res, FullResMetrics)
+    assert np.isfinite(result.full_res.lap_var)

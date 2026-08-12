@@ -60,7 +60,26 @@ with nothing configured.
   `decode_image` also calls `metrics.compute_full_res_metrics()` on the full-resolution
   array **before** discarding it to the downscale — a separately-bounded pass (see
   Metrics below) whose three numbers travel forward on `DecodedImage.full_res`; the
-  full-res pixels themselves never escape the function.
+  full-res pixels themselves never escape the function. As of feature-5, `decode_image`
+  also calls `exif.extract_exif()` once against the same `image_bytes`/`extension` it
+  already has in hand (no second read of the upload), carrying the result forward on a
+  third derived field, `DecodedImage.exif` (see EXIF extraction below).
+- **EXIF extraction** (`app/services/exif.py`, new in feature-5) — the app's only
+  newly-introduced untrusted-input surface: `extract_exif(image_bytes, extension) ->
+  ExifData` reads exactly seven numeric fields (ISO, f-number, exposure time, focal
+  length, exposure bias, metering mode, flash-fired) via Pillow only — no new
+  dependency. Two extraction rungs, both lazy (no pixel decode): a zero-copy
+  `memoryview` adapter for JPEG/PNG/most TIFF-based RAW, falling back to a bounded
+  1 MiB header-prefix scan for TIFF-magic files whose *image* plugins refuse to open
+  them even though the tag directory itself is readable. The mitigation for prompt
+  injection and GPS leakage is **structural, not a runtime check**: `ExifData` is a
+  frozen dataclass of `int`/`float`/`bool` fields plus exactly one `str` field
+  (`metering_mode`), assigned only from an app-owned 6-entry label constant — there is
+  no field of a type that could carry file-supplied text or a GPS coordinate, and the
+  module never calls `get_ifd()` with anything but the Exif sub-IFD (the GPS IFD is
+  never requested). Degrade-never-fail: any parse failure (corrupt/hostile bytes)
+  returns an all-`None` `ExifData` and logs one `warning` event, never the exception
+  message. Never persisted anywhere; consumed only by `recipe.py`.
 - **Metrics** (`app/services/metrics.py`) — computes the objective metrics (exposure,
   contrast, white balance) from the **downscaled** RGB array, once, locally, via
   `compute_metrics(rgb, full_res=...)`. Sharpness (`lap_var`) and the two clipping
@@ -71,12 +90,29 @@ with nothing configured.
   (a downscale averages away small blown highlights). Both passes are bounded to a
   constant peak memory footprint independent of source image size — the mitigation
   for a High-severity DoS threat (`.pipeline/plan.md` threat D1). The retired
-  `sharpness_index` field is gone; `ImageMetrics` now carries 12 fields. Its output —
-  plain numbers — is the only thing that ever leaves the device.
+  `sharpness_index` field is gone; `ImageMetrics` carried 12 fields through feature-4.
+  **Feature-5 adds 6 more:** three luma-distribution percentiles (`luma_p5`/`p50`/
+  `p95`, from the same single `np.percentile` call already feeding `dynamic_range`) so
+  a deliberately low-key frame with clean shadows can be told apart from a genuinely
+  crushed one, and a three-rung white-balance sample ladder — restricted to
+  non-clipped, low-saturation ("neutral-ish") pixels, falling back through
+  non-clipped-only and then whole-frame — plus its own confidence signal
+  (`neutral_pixel_pct`, `scene_saturation`, `wb_confidence`). `ev_offset` itself keeps
+  its exact pre-feature-5 formula and clamp; the reframing happens only in `recipe.py`'s
+  system prompt. `ImageMetrics` now carries **18 fields**, still all plain finite
+  numbers — the only thing that ever leaves the device toward Claude.
 - **Recipe** (`app/services/recipe.py`) — builds the Claude prompt from the metrics
   plus allowlisted shot context (never the image bytes, never the filename), and
   assembles the final `AnalysisResult` by adding server-controlled `file`/`date`
-  fields Claude never sees.
+  fields Claude never sees. Feature-5: also takes the request's `ExifData` and resolves
+  focal length via `_resolve_focal` (an explicit `[Focal ▾]` pick always wins;
+  otherwise a present `exif.focal_length_mm`; otherwise today's unchanged no-hint
+  text), and renders a "Camera-reported" prompt line from whichever EXIF fields are
+  present through app-owned format strings — omitted entirely, never a row of
+  "unknown", when nothing is present. `CAMERA_METADATA_GUIDANCE` adds three
+  interpretive rules to `SYSTEM_PROMPT`: hedge white balance below
+  `metrics.WB_CONFIDENCE_HEDGE_THRESHOLD`, treat `lap_var` as an ISO-inflated upper
+  bound rather than a plain measurement, and cite — never invent — a camera setting.
 - **Anthropic client** (`app/services/anthropic_client.py`) — the sole module that
   imports the `anthropic` SDK. One structured-output call
   (`client.messages.parse()`, model `claude-sonnet-5`) returns all four vibes in one
@@ -129,6 +165,7 @@ flowchart TD
     analyze(POST /analyze)
     decode(Decode + caps — app/services/decode.py)
     fullres(Bounded full-res pass — sharpness tiles + clipping census — before downscale)
+    exif(EXIF extraction — 7 numeric fields only, GPS never requested — app/services/exif.py)
     metrics(Metrics — downscaled aggregates — app/services/metrics.py)
     recipe(Recipe service — app/services/recipe.py)
     budget[(Daily call budget — app/services/budget.py)]
@@ -150,11 +187,14 @@ flowchart TD
   analyze -- bytes --> decode
   decode -- "full-res RGB array, transient" --> fullres
   fullres -- "lap_var + 2 clipping %, bounded constant memory" --> decode
+  decode -- "same image_bytes, extension — no second read" --> exif
+  exif -- "ExifData: 7 numeric fields, all-None on any failure" --> decode
   decode -- "RGB array (downscaled, capped) + full_res numbers" --> metrics
   metrics -- "numbers only" --> recipe
+  analyze -- "decoded.exif (DecodedImage.exif)" --> recipe
   secrets -- "ANTHROPIC_API_KEY" --> recipe
   recipe -- "reserve one call" --> budget
-  recipe -- "metrics + allowlisted shot context incl. photo_type (TLS)" --> anthropic
+  recipe -- "metrics + EXIF-derived numbers + allowlisted shot context incl. photo_type (TLS)" --> anthropic
   anthropic -- "structured 4-vibe recipe (one call)" --> recipe
   recipe -- AnalysisResult --> analyze
   analyze -- "write blob (owner_uid, photo_id)" --> blobs
@@ -175,15 +215,33 @@ constant, independent of source image size; the full-res pixels are discarded wh
 `POST /api/photos/{id}/rerun`, which re-decodes the stored blob (see the sequence
 diagram below) so it recomputes sharpness/clipping the new way for free.
 
-**Privacy property (stated in the plan, verified by security):** only the twelve
-derived metrics and the allowlisted `focal`/`light`/`photo_type` enums cross the
-outbound boundary to Claude — the image bytes and the raw filename never do. The
-filename is used solely for the header echo in the response, sanitized to an
-anchored charset before it ever reaches the client or a log line. `photo_type`
+**EXIF extraction (feature-5):** `decode_image` calls `exif.extract_exif()` against
+the same upload bytes it already holds — no second read, no second buffer. Peak
+additional allocation is bounded to a constant 1 MiB (the fallback rung's header-prefix
+scan; the primary rung is zero-copy over a `memoryview`), independent of file size —
+the same "no second full-file buffer" discipline the full-res pass established.
+`extract_exif` never raises (its own broad `try/except`, returning an all-`None`
+`ExifData` on any failure), so `decode_image` needs no second safety net around the
+call. This is the same route used by `POST /api/photos/{id}/rerun`, which re-decodes
+the stored blob and gets `.exif` for free from the same `decode_image` call.
+
+**Privacy property (stated in the plan, verified by security):** only the derived
+metrics (18 fields as of feature-5, see Metrics above), the allowlisted
+`focal`/`light`/`photo_type` enums, and — new in feature-5 — the EXIF-derived numeric
+fields cross the outbound boundary to Claude; the image bytes and the raw filename
+never do. The filename is used solely for the header echo in the response, sanitized
+to an anchored charset before it ever reaches the client or a log line. `photo_type`
 (feature-3, `app/schemas.py::PhotoTypeHint`) is request-scoped only — it is threaded
 into `app/services/recipe.py::_build_user_prompt`/`_describe_shot_context` and the
 Claude call, but never written to `photosdb`; a re-run (`app/services/rerun.py`) has
-no stored `photo_type` to recover and always falls back to `"auto"`.
+no stored `photo_type` to recover and always falls back to `"auto"`. **EXIF
+(feature-5) is request-scoped the same way** — `ExifData` reaches only
+`recipe.py`'s prompt-building (the "Camera-reported" line and `_resolve_focal`), never
+`photosdb`, never a log field beyond one degrade-event line, and never the response
+body; GPS coordinates and free-form EXIF text (camera make/model, software tag,
+user comments) never reach the prompt at all, because `ExifData` has no field that
+could hold them (see EXIF extraction above) — this is a structural guarantee, not a
+filter someone could forget to apply.
 
 ### Photo history, re-run, and delete (Feature 2)
 
@@ -232,6 +290,19 @@ sequenceDiagram
   Photos->>Blobs: delete_blob(path captured before the DB delete)
   Photos-->>UI: 204
 ```
+
+**Rerun contract changes (feature-5).** `POST /api/photos/{id}/rerun` now declares a
+`NoQueryParams` binding, matching every other param-less route in this module — an
+undeclared query param on this route now returns 422 instead of being silently
+ignored. `RerunRequest`'s optional body gains `photo_type` (reusing the exact
+`PhotoTypeHint` constant `AnalyzeForm` uses), and `rerun_analysis` now forwards it
+to `generate_analysis`, fixing a real, previously-invisible bug: every argument past
+`filename` in that call is now keyword-only, so a keyword-defaulted parameter added
+after this call site can no longer silently fall back to `"auto"` regardless of what
+was requested. `Rerun` also inherits `.exif` for free from its own `decode_image`
+call (not shown separately above — same EXIF-extraction step described under
+Components), so a re-run's "Camera-reported" line reflects the same file the way a
+first analysis does.
 
 ## External integrations
 

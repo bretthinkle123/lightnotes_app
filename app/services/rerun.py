@@ -66,6 +66,7 @@ def rerun_analysis(
     display_filename: str,
     focal: str,
     light: str,
+    photo_type: str = "auto",
 ) -> AnalysisResult:
     """Re-run analysis on an already-stored photo.
 
@@ -83,6 +84,9 @@ def rerun_analysis(
             Claude prompt (same invariant as `/analyze`).
         focal: The allowlisted focal-length hint for this run.
         light: The allowlisted lighting-direction hint for this run.
+        photo_type: The allowlisted photo-genre hint for this run, default
+            "auto" (feature-5, plan.md D9). `RerunRequest.photo_type`
+            reaches here from `app/routes/photos.py::rerun_photo`.
 
     Returns:
         The freshly generated AnalysisResult, already persisted as the
@@ -106,8 +110,22 @@ def rerun_analysis(
 
         decoded = decode_image(image_bytes, f"stored.{extension}")
         metrics = compute_metrics(decoded.rgb, full_res=decoded.full_res)
+        # Every argument past `filename` is keyword-only (feature-5, plan.md
+        # D9) — this is the fix, not just the photo_type/exif additions
+        # themselves. A keyword-defaulted parameter added after an existing
+        # POSITIONAL call site is exactly the defect shape that silently
+        # dropped `photo_type` on every re-run since feature-3 (invisible
+        # to type checkers and to a test that only checks the parameter is
+        # accepted): making every call here explicit removes the shape,
+        # not just this one instance of it.
         result = generate_analysis(
-            metrics, focal, light, display_filename, timeout=RERUN_TIMEOUT_SECONDS
+            metrics,
+            focal,
+            light,
+            display_filename,
+            photo_type=photo_type,
+            exif=decoded.exif,
+            timeout=RERUN_TIMEOUT_SECONDS,
         )
 
         # Reached only after a successful Claude call — see this module's

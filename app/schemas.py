@@ -199,14 +199,24 @@ class PhotoDetail(PhotoSummary):
 
 class RerunRequest(BaseModel):
     """`POST /api/photos/{id}/rerun`'s optional body — reuses the exact same
-    allowlisted `focal`/`light` enums as `AnalyzeForm` (never free text
-    reaching the Claude prompt). The route treats a missing body, `{}`, or
-    an omitted field the same way: falls back to `"auto"`."""
+    allowlisted `focal`/`light`/`photo_type` enums as `AnalyzeForm` (never
+    free text reaching the Claude prompt). The route treats a missing
+    body, `{}`, or an omitted field the same way: falls back to `"auto"`.
+
+    `photo_type` (feature-5, plan.md D9) is typed from the SAME
+    `PhotoTypeHint` constant `AnalyzeForm` uses — reused, not redeclared —
+    so the two entry points' allowlists cannot silently drift apart. Not
+    persisted anywhere (a pre-upload hint, not a property of the stored
+    result — see `app/services/rerun.py`'s docstring for the accepted
+    consequence: the history screen's re-run button has no stored value to
+    send, so a UI-initiated re-run always carries "auto").
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     focal: FocalHint = "auto"
     light: LightHint = "auto"
+    photo_type: PhotoTypeHint = "auto"
 
 
 class DeleteConfirm(BaseModel):

@@ -19,6 +19,7 @@ import numpy as np
 import rawpy
 from PIL import Image, UnidentifiedImageError
 
+from app.services.exif import ExifData, extract_exif
 from app.services.metrics import FullResMetrics, compute_full_res_metrics
 
 # 50 MB, enforced while streaming the read — never buffer more than this
@@ -73,11 +74,19 @@ class DecodedImage:
     downscale ran (plan.md Part 3) — carried here rather than changing
     `compute_metrics`'s required signature (2 app/ call sites vs. 19 test
     call sites that legitimately mean "compute everything from this array").
+
+    `exif` (feature-5, plan.md D1) is the same pattern applied a second
+    time: a derived record carried alongside the pixels rather than a
+    second call both `/analyze` and the re-run path would otherwise have to
+    make. `extract_exif` never raises (its own degrade-never-fail contract,
+    app/services/exif.py), so this field is always present, even when every
+    one of its inner values is `None`.
     """
 
     rgb: np.ndarray
     source_extension: str
     full_res: FullResMetrics
+    exif: ExifData
 
 
 def sanitize_filename(raw_filename: str | None) -> str:
@@ -148,6 +157,14 @@ def decode_image(image_bytes: bytes, filename: str) -> DecodedImage:
     does not reopen the memory guard `_downscale` exists for. The full-res
     `rgb` local goes out of scope once this function returns: compute, keep
     the numbers, drop the pixels.
+
+    `extract_exif` (feature-5, plan.md D1) runs once here too, against the
+    SAME `image_bytes`/`extension` this function already has in hand — no
+    second read of the upload, no second extension dispatch. It is called
+    unconditionally and never wrapped in a try/except here: its own
+    degrade-never-fail contract (app/services/exif.py) already guarantees
+    it cannot raise, so a second safety net at this call site would be dead
+    defensiveness, not a real guard.
     """
     extension = extension_of(filename)
     if extension in RAW_EXTENSIONS:
@@ -157,7 +174,10 @@ def decode_image(image_bytes: bytes, filename: str) -> DecodedImage:
     else:
         raise UnsupportedImageError(f"Unsupported file type: '{extension or 'unknown'}'.")
     full_res = compute_full_res_metrics(rgb)
-    return DecodedImage(rgb=_downscale(rgb), source_extension=extension, full_res=full_res)
+    exif = extract_exif(image_bytes, extension)
+    return DecodedImage(
+        rgb=_downscale(rgb), source_extension=extension, full_res=full_res, exif=exif
+    )
 
 
 def _reject_if_over_pixel_cap(width: int, height: int) -> None:

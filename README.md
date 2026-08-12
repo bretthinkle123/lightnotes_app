@@ -185,6 +185,68 @@ on localhost. Decisions recorded here so future revisits are cheap.
   path and the completion handoff — dropping or picking your own RAW/JPEG/PNG file works
   exactly as it did before this feature (only the "try a sample" shortcut is gone).
 
+## Scope & design decisions (Feature 5 — analysis accuracy)
+
+Feature 5 closes three accuracy gaps in the local metric pass — a white-balance
+false-positive on strongly-colored subjects, an exposure metric that can't tell
+"deliberately low-key" from "crushed", and EXIF sitting in every upload, decoded
+and discarded — without adding any new frontend surface or storage.
+
+- **`[Focal ▾] Auto` now means "read it from the file", not "no hint" — with no
+  UI change at all.** An explicit dropdown pick (`16`/`24`/`35`/.../`200`) still
+  always wins. Left at "Auto", the server now reads the focal length straight
+  from the upload's EXIF (when present) instead of saying nothing — the
+  dropdown's own label, `"Auto · from photo"`, was written before this shipped
+  and is now literally true rather than aspirational. Detection surfaces **only
+  in the letter** ("focal length 85 mm (read from the file)"), never in the
+  upload UI — no pre-flight endpoint, no second upload, no client-side EXIF
+  parser (`.pipeline/requirements.md` rules all three out explicitly). One
+  documented judgment call in how that value is formatted: the plan states the
+  rounding rule twice, once as an exact expression (whole millimeters, one
+  decimal only below 10mm) and once, elsewhere, as prose using an unrounded
+  illustrative number. This build follows the exact expression uniformly — see
+  `app/services/README.md`'s "Focal-length provenance" note for the full
+  reasoning and where to revisit it if a more decimal-precise rendering is
+  wanted instead.
+- **Exactly two authorized changes to the letter's voice — nothing else about its
+  register changed.** (1) When the white-balance read is low-confidence (the
+  scene doesn't clearly support the gray-world assumption a color-cast read
+  relies on), the letter hedges — it names what the color reads as and allows
+  that it may be the scene rather than the light, instead of instructing a
+  correction outright. (2) When a value was read from the file's own metadata,
+  the letter says so plainly ("shot at 85 mm, f/1.4, ISO 1600 according to your
+  file") and never states a camera setting that isn't actually in that data.
+  With the upload UI unchanged, the letter is the **only** place a user learns
+  what was detected versus assumed. New vibes, tone changes, or any other
+  register shift were explicitly out of scope for this feature.
+- **EXIF reaches the letter, never anywhere else.** Seven numeric fields only
+  (ISO, f-number, exposure time, focal length, exposure bias, metering mode,
+  flash) — no camera make/model, no software tag, no GPS, ever (`app/services/
+  exif.py`'s own docstring explains the structural guarantee: the shape of the
+  record, not a runtime check, is what makes this true). Corrupt or absent
+  EXIF is never an error — the analysis completes normally either way. Not
+  persisted anywhere: not in the database, not in a log line, not in the
+  response body. **One accepted consequence, tracked rather than silently
+  fixed:** stored photo blobs are kept byte-for-byte as uploaded (no
+  strip-on-ingest — re-encoding a RAW container is lossy, and re-running a
+  photo depends on re-decoding the exact original blob), so a photo that
+  arrived with GPS data keeps that GPS data at rest on disk. See
+  `docs/finding-ledger.md`'s feature-5 row.
+- **`photo_type` on re-run: the API contract is fixed; the product path is not
+  — a real, visible asymmetry, not an oversight.** A pre-existing bug meant a
+  re-run's genre hint silently defaulted to "auto" no matter what a caller
+  sent (a keyword-defaulted parameter added after an already-positional call
+  site — invisible to a type checker). That's fixed: `POST /api/photos/{id}/
+  rerun` now honors an explicit `photo_type` in its body. But `photo_type` is a
+  pre-upload hint, not a property of a stored result, so — like `focal`/`light`
+  before it, but unlike those two — it is deliberately **not** persisted on a
+  photo's stored result. The history screen's re-run button has no stored
+  value to send, so a UI-initiated re-run still always carries "auto"; only a
+  direct API caller can exercise the fixed contract with a real genre hint.
+  Persisting it would need a new `results` column, and this project has no
+  migration tool (see *Scope & design decisions (Feature 2)* above) — the
+  cost of the alternative, not an oversight in this one.
+
 ## Contributing
 
 - Keep the facade rule: `app/config/secrets.py::get_secret()` is the only reader of

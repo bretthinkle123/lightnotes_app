@@ -10,6 +10,7 @@ route), and AC27 (behaviorally — the blob lands under the caller's own
 uid directory, built server-side).
 """
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from app import db
 from app.auth import Claims, require_auth
+from app.db import SCHEMA_PATH, SCHEMA_USER_VERSION
 from app.main import app
 from app.services import blobs
 
@@ -52,6 +54,13 @@ def _authenticate_as(owner_uid: str) -> None:
 
 def _post_analyze(file_bytes: bytes, filename: str = "photo.jpg"):
     return client.post("/analyze", files={"file": (filename, file_bytes, "image/jpeg")})
+
+
+def _row_text(*rows) -> str:
+    """Every column value of every given sqlite3.Row, joined into one
+    searchable string — used to assert an absence across a whole row
+    without naming every column."""
+    return " ".join(str(value) for row in rows for value in dict(row).values())
 
 
 def _photo_rows_for(owner_uid: str) -> list:
@@ -223,3 +232,70 @@ def test_photo_cap_is_per_owner_not_global(monkeypatch, tiny_jpeg_bytes, sample_
         "a second owner's first photo must succeed even though a DIFFERENT "
         "owner is already at the cap"
     )
+
+
+# ---------------------------------------------------------------------------
+# feature-5 T6 — no EXIF value is persisted anywhere, and the schema is
+# unchanged (AC24). requirements.md: "EXIF is not persisted anywhere: not
+# in results, not in photos, not in logs."
+# ---------------------------------------------------------------------------
+
+
+def test_no_exif_value_reaches_any_persisted_row(
+    monkeypatch, full_exif_jpeg_bytes, sample_recipe_response
+):
+    """A real EXIF-bearing upload still persists exactly the same photos +
+    results rows as any other upload — no field of either row can carry an
+    EXIF value (`photos.persist_analysis`'s signature has no `exif`
+    parameter), checked against the fixture's actual, distinctive values
+    (the metering label and the Camera-reported line's own wording) rather
+    than merely trusting the schema has no such column."""
+    _authenticate_as("uid-exif-not-persisted")
+    _install_fake_generate_recipe(monkeypatch, sample_recipe_response)
+
+    response = _post_analyze(full_exif_jpeg_bytes, "camera_photo.jpg")
+
+    assert response.status_code == 200
+    photo_rows = _photo_rows_for("uid-exif-not-persisted")
+    assert len(photo_rows) == 1
+    result_rows = _result_rows_for(photo_rows[0]["id"])
+    assert len(result_rows) == 1
+
+    combined_text = _row_text(*photo_rows, *result_rows)
+    assert "center-weighted" not in combined_text
+    assert "Camera-reported" not in combined_text
+    assert "read from the file" not in combined_text
+
+
+def test_gps_value_reaches_no_persisted_row(
+    monkeypatch, gps_exif_jpeg_bytes, sample_recipe_response
+):
+    """The persistence-layer half of the GPS end-to-end guarantee (the
+    prompt/log halves are covered in tests/integration/test_analyze.py) —
+    the fixture's actual coordinate literals must not appear in either
+    persisted row."""
+    _authenticate_as("uid-gps-not-persisted")
+    _install_fake_generate_recipe(monkeypatch, sample_recipe_response)
+
+    response = _post_analyze(gps_exif_jpeg_bytes, "gps_photo.jpg")
+
+    assert response.status_code == 200
+    photo_rows = _photo_rows_for("uid-gps-not-persisted")
+    result_rows = _result_rows_for(photo_rows[0]["id"])
+
+    combined_text = _row_text(*photo_rows, *result_rows)
+    for gps_value in ("37.0", "46.0", "122.0", "25.0"):
+        assert gps_value not in combined_text
+
+
+def test_schema_and_user_version_unchanged_by_this_feature():
+    """AC24: "No schema migration is required" (requirements.md) — pins
+    `app/db/schema.sql`'s exact content hash and `PRAGMA user_version`
+    against silent drift, a structural regression guard rather than a
+    behavioral one, matching the existing schema-honesty precedent
+    (`app/db/__init__.py`'s idempotent-bootstrap docstring)."""
+    schema_hash = hashlib.sha256(SCHEMA_PATH.read_bytes()).hexdigest()
+    assert schema_hash == (
+        "b0f2b053ad63d859afc8e160aab25a8604b62bb1546a9dd803e57c7d3de19d5b"
+    )
+    assert SCHEMA_USER_VERSION == 1
