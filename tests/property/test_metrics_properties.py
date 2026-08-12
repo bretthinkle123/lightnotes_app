@@ -16,8 +16,10 @@ the input space, so a future regression that breaks it for some shape
 nobody happened to write down still turns the suite red.
 """
 
+import numpy as np
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from hypothesis.extra.numpy import arrays
 
 from app.services import metrics
 
@@ -149,3 +151,71 @@ def pytest_approx(value, abs_tol=1e-9):
     import pytest
 
     return pytest.approx(value, abs=abs_tol)
+
+
+# ---------------------------------------------------------------------------
+# wb_confidence bounds (feature-5, plan.md D6 / AC4) — swept over generated
+# frames rather than the hand-picked canonical-scene examples in
+# tests/test_metrics.py, so a shape nobody thought to hand-pick (a 1x1
+# frame, an all-identical-channel frame, an extreme aspect ratio) can't
+# silently produce a value outside [0, 1].
+# ---------------------------------------------------------------------------
+
+
+@given(
+    rgb=arrays(
+        dtype=np.uint8,
+        shape=st.tuples(
+            st.integers(min_value=1, max_value=24),
+            st.integers(min_value=1, max_value=24),
+            st.just(3),
+        ),
+    )
+)
+@settings(max_examples=150, deadline=None)
+def test_wb_confidence_always_in_unit_range(rgb):
+    """AC4 (property half): wb_confidence, neutral_pixel_pct, and
+    scene_saturation stay finite and within their documented ranges for ANY
+    legal RGB frame — including every degenerate all-black/all-white/
+    single-pixel/uniform shape the three-rung ladder must resolve through
+    cleanly without ever dividing by a true zero."""
+    luma = metrics._compute_luma(rgb)
+    white_balance = metrics._compute_white_balance(rgb, luma)
+
+    assert np.isfinite(white_balance["wb_confidence"])
+    assert 0.0 <= white_balance["wb_confidence"] <= 1.0
+    assert np.isfinite(white_balance["neutral_pixel_pct"])
+    assert 0.0 <= white_balance["neutral_pixel_pct"] <= 100.0
+    assert np.isfinite(white_balance["scene_saturation"])
+    assert 0.0 <= white_balance["scene_saturation"] <= 1.0
+
+
+# ---------------------------------------------------------------------------
+# Luma percentile monotonicity (feature-5, plan.md D7 / AC5) — swept over
+# generated frames rather than the hand-picked fixtures in
+# tests/test_metrics.py, so an off-by-one in the shared percentile call's
+# index order can't hide behind a small set of examples that happen to pass.
+# ---------------------------------------------------------------------------
+
+
+@given(
+    rgb=arrays(
+        dtype=np.uint8,
+        shape=st.tuples(
+            st.integers(min_value=1, max_value=24),
+            st.integers(min_value=1, max_value=24),
+            st.just(3),
+        ),
+    )
+)
+@settings(max_examples=150, deadline=None)
+def test_luma_percentiles_always_monotone_and_in_unit_range(rgb):
+    """AC5 (property half): luma_p5 <= luma_p50 <= luma_p95, all finite and
+    on the 0..1 scale, for ANY legal RGB frame — including 1x1 frames and
+    every all-identical-channel degenerate shape."""
+    result = metrics.compute_metrics(rgb)
+
+    assert np.isfinite(result.luma_p5)
+    assert np.isfinite(result.luma_p50)
+    assert np.isfinite(result.luma_p95)
+    assert 0.0 <= result.luma_p5 <= result.luma_p50 <= result.luma_p95 <= 1.0

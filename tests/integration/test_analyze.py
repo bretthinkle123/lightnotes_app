@@ -29,11 +29,14 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import structlog
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from app import db
 from app.main import app
 from app.services import recipe as recipe_module
+from tests.integration.conftest import DEFAULT_TEST_UID
 
 client = TestClient(app)
 
@@ -104,6 +107,26 @@ class _FakeRawPy:
 
     def postprocess(self):
         return np.zeros((self._height, self._width, 3), dtype=np.uint8)
+
+
+def _capture_logs(run):
+    """Run `run()` with the real structlog processor chain (so
+    merge_contextvars/redaction still apply) but capture each rendered
+    event dict into a list instead of writing JSON to stdout. Mirrors
+    tests/test_middleware.py's `_capture_request_logs`."""
+    captured: list[dict] = []
+
+    def _capture(_, __, event_dict):
+        captured.append(dict(event_dict))
+        return ""
+
+    original = structlog.get_config()["processors"]
+    structlog.configure(processors=original[:-1] + [_capture])
+    try:
+        run()
+    finally:
+        structlog.configure(processors=original)
+    return captured
 
 
 def _assert_four_vibe_body(body: dict) -> None:
@@ -529,3 +552,126 @@ def test_analyze_full_res_clipping_reaches_the_prompt(monkeypatch, sample_recipe
 
     assert response.status_code == 200
     assert "clipped_highlights=0.0%" not in captured["user_prompt"]
+
+
+# ---------------------------------------------------------------------------
+# feature-5 T6 — EXIF reaches the real /analyze pipeline (AC11, AC13, AC24)
+# ---------------------------------------------------------------------------
+
+
+def test_analyze_exif_bearing_upload_reaches_camera_reported_line(
+    monkeypatch, full_exif_jpeg_bytes, sample_recipe_response
+):
+    """AC8/AC19 wiring: a real EXIF-bearing JPEG upload puts the
+    "Camera-reported" line — with its real field values — into the actual
+    prompt sent to the (stubbed) Claude call, through the real route."""
+    captured: dict = {}
+    _install_fake_generate_recipe(monkeypatch, sample_recipe_response, capture=captured)
+
+    response = _post_analyze(full_exif_jpeg_bytes, "camera_photo.jpg", "image/jpeg")
+
+    assert response.status_code == 200
+    assert "Camera-reported" in captured["user_prompt"]
+    assert "ISO 400" in captured["user_prompt"]
+    assert "metering: center-weighted" in captured["user_prompt"]
+    assert "flash: fired" in captured["user_prompt"]
+
+
+def test_analyze_stripped_jpeg_omits_camera_reported_line(
+    monkeypatch, stripped_jpeg_bytes, sample_recipe_response
+):
+    """AC12 wiring: an upload with no EXIF at all omits the Camera-reported
+    line entirely through the real route — never a row of "unknown"."""
+    captured: dict = {}
+    _install_fake_generate_recipe(monkeypatch, sample_recipe_response, capture=captured)
+
+    response = _post_analyze(stripped_jpeg_bytes, "no_metadata.jpg", "image/jpeg")
+
+    assert response.status_code == 200
+    assert "Camera-reported" not in captured["user_prompt"]
+
+
+def test_analyze_gps_bearing_upload_leaks_nowhere(
+    monkeypatch, gps_exif_jpeg_bytes, sample_recipe_response
+):
+    """AC11, end-to-end (requirements.md's mandated GPS-bearing-fixture
+    test — the counterpart to T1's source-level "0x8825 never appears"
+    check): a GPS-bearing upload's actual coordinate values appear in NONE
+    of the three sinks a leak could reach — the built Claude prompt, the
+    persisted DB rows, or the captured request logs — while the SAME
+    fixture's legitimate ISO field genuinely does reach the prompt,
+    proving this isn't just "nothing was extracted at all"."""
+    # The exact values conftest.py's gps_exif_jpeg_bytes fixture writes
+    # into the GPS sub-IFD (latitude/longitude degrees-minutes-seconds,
+    # near San Francisco) — checked as literal substrings, not merely "no
+    # GPS key is present", per the coordinator's instruction.
+    gps_shaped_values = [
+        "37.0",
+        "46.0",
+        "122.0",
+        "25.0",
+        "(37.0, 46.0, 0.0)",
+        "(122.0, 25.0, 0.0)",
+    ]
+    captured_prompt: dict = {}
+    _install_fake_generate_recipe(monkeypatch, sample_recipe_response, capture=captured_prompt)
+
+    logged_events = _capture_logs(
+        lambda: _post_analyze(gps_exif_jpeg_bytes, "gps_photo.jpg", "image/jpeg")
+    )
+
+    # Sanity: the fixture's legitimate ISO field really did reach the
+    # prompt — this test proves selective exclusion, not blanket failure.
+    assert "ISO 200" in captured_prompt["user_prompt"]
+
+    # Sink 1: the prompt sent to Claude.
+    for gps_value in gps_shaped_values:
+        assert gps_value not in captured_prompt["system_prompt"]
+        assert gps_value not in captured_prompt["user_prompt"]
+
+    # Sink 2: the persisted DB rows (photos + results, owned by the
+    # request's authenticated uid — tests/integration/conftest.py's
+    # default test caller).
+    photo_rows = db.get_connection().execute(
+        "SELECT * FROM photos WHERE owner_uid = ?", (DEFAULT_TEST_UID,)
+    ).fetchall()
+    assert len(photo_rows) == 1
+    result_rows = db.get_connection().execute(
+        "SELECT * FROM results WHERE photo_id = ?", (photo_rows[0]["id"],)
+    ).fetchall()
+    assert len(result_rows) == 1
+    for row in list(photo_rows) + list(result_rows):
+        row_text = " ".join(str(value) for value in dict(row).values())
+        for gps_value in gps_shaped_values:
+            assert gps_value not in row_text
+
+    # Sink 3: the captured structured logs for this request.
+    for event in logged_events:
+        event_text = " ".join(str(value) for value in event.values())
+        for gps_value in gps_shaped_values:
+            assert gps_value not in event_text
+
+
+def test_analyze_corrupt_exif_still_returns_200(
+    monkeypatch, tiny_jpeg_bytes, sample_recipe_response
+):
+    """Degrade-never-fail at the route level (requirements.md: "a malformed
+    metadata block must never cost the user their analysis, and must never
+    surface as a client-visible error"). Forces a failure deep inside EXIF
+    extraction (mirroring T1/T2's unit-level degrade tests) and proves the
+    real route still returns 200 with a normal four-vibe body, and that the
+    Camera-reported line is simply absent — not a client-visible error."""
+    import app.services.exif as exif_module
+
+    def _raise(*_args, **_kwargs):
+        raise RuntimeError("simulated hostile IFD parse failure")
+
+    monkeypatch.setattr(exif_module, "_read_exif_sub_ifd", _raise)
+    captured: dict = {}
+    _install_fake_generate_recipe(monkeypatch, sample_recipe_response, capture=captured)
+
+    response = _post_analyze(tiny_jpeg_bytes, "photo.jpg", "image/jpeg")
+
+    assert response.status_code == 200
+    _assert_four_vibe_body(response.json())
+    assert "Camera-reported" not in captured["user_prompt"]

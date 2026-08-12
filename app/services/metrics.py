@@ -64,6 +64,53 @@ scheme, not a reconciliation against the reference implementation either:
   prompt-shape change with no evidence yet that it matters — but named here
   rather than silently inherited.
 
+FEATURE-5 DEVIATION NOTE (plan.md D6/D7): the white-balance sample ladder and
+the luma percentiles are, like Part 3 above, disclosed engineering choices —
+not values reconciled against any reference implementation, because this
+feature's whole thesis is that the app should say what it does and doesn't
+know rather than guess more precisely:
+
+- **``NEUTRAL_SATURATION_MAX = 0.25`` is a TUNED constant, not a derived
+  one.** It has to sit between two populations that both exist in real
+  photos: genuinely-neutral surfaces under a mild real color cast (a white
+  wall at ~4000K reads chroma ``S`` in roughly 0.15-0.25) and the vividly
+  colored subjects this feature exists to exclude from the gray-world sample
+  (foliage, brick, sky, sunset — typically ``S`` well above 0.4). 0.25 was
+  chosen to sit between them; it was not fit to a labeled dataset, and a
+  future revisit with real product feedback is the documented path if it
+  proves wrong in either direction.
+- **``wb_confidence`` measures how well a scene supports gray-world's
+  assumption, not whether a color cast is present.** This is easy to misread
+  and worth stating precisely: a strongly-cast but otherwise genuinely
+  neutral scene (a gray chart under tungsten) gets a LOWISH confidence even
+  though its reported ``warm_cool`` value is correct, because the cast
+  itself is what pushed the scene's pixels past the neutrality threshold —
+  the metric cannot distinguish "the light is doing this" from "nothing
+  neutral survived to check against". The accepted tradeoff: the letter
+  hedges on an image where it technically need not, rather than speaking
+  confidently on an image where — from pixel data alone — it cannot actually
+  tell whether the color came from the subject or the light. Hedging when
+  right costs a little warmth in the letter's voice; not hedging when wrong
+  costs the user a wrong instruction on their own photo.
+- **The two confidence terms are a deliberate design, not an
+  approximation of one "true" formula.** A single population-based term
+  (`how much of the frame qualified as neutral`) collapses two different
+  situations to the same near-zero score: a uniformly saturated scene (where
+  gray-world's assumption is genuinely violated) and a strongly-cast neutral
+  scene (where the assumption holds, but the cast itself hid the evidence).
+  The second, saturation-based term is what separates them, and the two are
+  combined with equal weight (``0.5``/``0.5``) — not tuned per se, but a
+  reasoned starting point standing in for the reference this feature has no
+  access to, same as MID_GRAY_TARGET_255 above always was.
+- **`ev_offset` is UNCHANGED, on purpose — this is the one place this
+  feature explicitly did NOT touch a formula.** The luma percentiles
+  (`luma_p5`/`p50`/`p95`) are added alongside it as more information, not a
+  replacement or a recalibration; requirements.md is explicit that nothing
+  about `ev_offset`'s meaning shifts. The reframing (weigh `ev_offset`
+  against the percentiles and the clipping percentages before writing a
+  brightness instruction) lives entirely in `app/services/recipe.py`'s
+  `SYSTEM_PROMPT`, never as a change to this module's math.
+
 ``tests/test_metrics.py`` therefore asserts **behavioral** properties
 (relative ordering — sharp beats blurred; sign — warm casts read positive,
 cool casts negative; bounds — every value stays finite and in its documented
@@ -92,6 +139,44 @@ CCT_DAYLIGHT_BASELINE_KELVIN = 6500.0
 CCT_HEURISTIC_SCALE = 4000.0
 CCT_MIN_KELVIN = 1000.0
 CCT_MAX_KELVIN = 15000.0
+
+# --- White balance: sample ladder + confidence (feature-5, plan.md D6) ----
+# Rung 1 restricts the gray-world sample to pixels that are BOTH non-clipped
+# and low-saturation ("neutral-ish"), so a strongly-colored SUBJECT (not the
+# light) can no longer skew the estimate. A genuine illuminant cast RAISES
+# the saturation of neutral surfaces (a gray chart under tungsten reads
+# S ~= 0.5, well above this threshold), so on a genuinely cast scene nothing
+# qualifies here and the ladder falls through to rung 2 — the SAME formula
+# this module used before this feature — which is what keeps "no false
+# negatives" true: the restriction is a no-op precisely where the old
+# behavior was already right. 0.25 is a TUNED constant (not derived from a
+# colorimetric model — see the feature-5 deviation note below), chosen to
+# sit between genuinely-neutral surfaces under a mild real cast (S ~= 0.15
+# -0.25) and the vivid subjects this feature exists to exclude (S >~ 0.4).
+NEUTRAL_SATURATION_MAX = 0.25
+# A gray-world estimate from a dozen surviving pixels is noise, not signal —
+# this floor pushes that case down to rung 2, where the estimate is at
+# least statistically stable even if biased (a known bias beats an unknown
+# variance). "0.1% of the frame" scales the floor up for large images
+# without ever letting it drop below a fixed minimum sample size.
+MIN_NEUTRAL_PIXELS_FLOOR = 64
+MIN_NEUTRAL_PIXELS_FRACTION = 0.001  # 0.1% of the frame
+
+# wb_confidence's two terms (plan.md D6 "The confidence signal"). Both
+# constants are FRACTIONS on the same 0..1 scale `neutral_fraction`/
+# `scene_saturation` already use internally —
+# NEUTRAL_FRACTION_FULL_CONFIDENCE = 0.10 means "10% of the frame read as
+# near-neutral", never the bare number 10 (plan.md's revision-notes scale
+# convention, added after an audit flag on exactly this ambiguity).
+NEUTRAL_FRACTION_FULL_CONFIDENCE = 0.10
+SCENE_SATURATION_CEILING = 0.60
+
+# Single-sourced here, not duplicated as a literal in recipe.py's
+# SYSTEM_PROMPT text (plan.md D8): the threshold is a property of THIS
+# confidence scale, so it lives with the scale's own definition — recipe.py
+# interpolates this constant into the prompt rather than repeating the
+# number, so the two can never silently drift apart.
+WB_CONFIDENCE_HEDGE_THRESHOLD = 0.4
 
 # --- Sharpness --------------------------------------------------------
 # Discrete 4-neighbor Laplacian kernel weights, applied via array slicing
@@ -129,6 +214,10 @@ class ImageMetrics:
     ev_offset: float
     clipped_highlights_pct: float
     clipped_shadows_pct: float
+    # Exposure — luma distribution (feature-5, plan.md D7)
+    luma_p5: float
+    luma_p50: float
+    luma_p95: float
     # Contrast
     global_contrast: float
     dynamic_range: float
@@ -138,6 +227,10 @@ class ImageMetrics:
     warm_cool: float
     tint_gm: float
     cct_hint_kelvin: float
+    # White balance — the sample-ladder confidence signal (feature-5, D6)
+    neutral_pixel_pct: float
+    scene_saturation: float
+    wb_confidence: float
     # Sharpness
     lap_var: float
 
@@ -175,8 +268,9 @@ def compute_metrics(rgb: np.ndarray, full_res: FullResMetrics | None = None) -> 
     luma = _compute_luma(rgb)
     if full_res is None:
         full_res = compute_full_res_metrics(rgb)
-    exposure_levels = _compute_exposure_levels(luma)
-    contrast = _compute_contrast(luma)
+    percentiles = _luma_percentiles(luma)
+    exposure_levels = _compute_exposure_levels(luma, percentiles)
+    contrast = _compute_contrast(luma, percentiles)
     white_balance = _compute_white_balance(rgb, luma)
     return ImageMetrics(
         **exposure_levels,
@@ -194,8 +288,37 @@ def _compute_luma(rgb: np.ndarray) -> np.ndarray:
     return 0.2126 * red + 0.7152 * green + 0.0722 * blue
 
 
-def _compute_exposure_levels(luma: np.ndarray) -> dict:
-    """Mean brightness and a suggested exposure-stops offset toward mid-gray.
+def _luma_percentiles(luma: np.ndarray) -> dict:
+    """The five luma percentiles exposure and contrast both need, from ONE
+    shared ``np.percentile`` call (plan.md D7) — one sort of the luma array
+    instead of two. p1/p99 back ``dynamic_range``'s outlier-robust bound
+    (unchanged); p5/p50/p95 are new (feature-5): three numbers that answer
+    "is there clean shadow/highlight detail, or is it crushed/blown" —
+    deliberately not the p1/p99 pair, which is an outlier-robustness bound,
+    not a distribution description (plan.md D7's "Why p5/p50/p95
+    specifically")."""
+    p1, p5, p50, p95, p99 = np.percentile(luma, [1, 5, 50, 95, 99])
+    return {
+        "p1": float(p1),
+        "p5": float(p5),
+        "p50": float(p50),
+        "p95": float(p95),
+        "p99": float(p99),
+    }
+
+
+def _compute_exposure_levels(luma: np.ndarray, percentiles: dict) -> dict:
+    """Mean brightness, a suggested exposure-stops offset toward mid-gray,
+    and the luma distribution's p5/p50/p95 (feature-5, plan.md D7).
+
+    ``ev_offset`` keeps its EXACT pre-feature definition and clamp —
+    requirements.md is explicit that nothing downstream shifts on this
+    point. The percentiles are added ALONGSIDE it, not as a replacement:
+    they let a deliberately low-key frame with clean shadow detail (p5 well
+    above the floor) read differently from a genuinely crushed one (p5 at
+    the floor), a distinction `ev_offset` alone cannot make. The
+    reframing — teaching the model to weigh `ev_offset` against these
+    percentiles — happens in the SYSTEM_PROMPT (plan.md D8), never here.
 
     The clipping percentages used to live here too, computed from the same
     (downscaled) luma array. Part 3 moves them to ``compute_full_res_metrics``
@@ -208,25 +331,66 @@ def _compute_exposure_levels(luma: np.ndarray) -> dict:
     return {
         "mean_luma": mean_luma_255 / 255.0,
         "ev_offset": ev_offset,
+        "luma_p5": percentiles["p5"] / 255.0,
+        "luma_p50": percentiles["p50"] / 255.0,
+        "luma_p95": percentiles["p95"] / 255.0,
     }
 
 
-def _compute_contrast(luma: np.ndarray) -> dict:
-    """Global (std-based) contrast and outlier-robust dynamic range (p1..p99)."""
+def _compute_contrast(luma: np.ndarray, percentiles: dict) -> dict:
+    """Global (std-based) contrast and outlier-robust dynamic range (p1..p99),
+    the p1/p99 bound now threaded from the shared `_luma_percentiles` call
+    (feature-5, plan.md D7) rather than a second `np.percentile` call."""
     global_contrast = float(luma.std() / 255.0)
-    low_percentile, high_percentile = np.percentile(luma, [1, 99])
-    dynamic_range = float((high_percentile - low_percentile) / 255.0)
+    dynamic_range = float((percentiles["p99"] - percentiles["p1"]) / 255.0)
     return {"global_contrast": global_contrast, "dynamic_range": dynamic_range}
 
 
+def _pixel_saturation(rgb: np.ndarray) -> np.ndarray:
+    """Per-pixel HSV-style chroma ratio S = (max-min) / max(max, eps) — the
+    cheapest per-pixel "how far from gray, brightness-normalized" measure
+    (plan.md D6): two numpy reductions over channels already in hand, no
+    colorspace conversion and no new memory regime. S is always in [0, 1]:
+    max-min can never exceed max, and a true-black pixel (max == 0) reads
+    S == 0 via the epsilon-guarded denominator rather than dividing by zero.
+    """
+    channel_max = rgb.astype(np.float64).max(axis=-1)
+    channel_min = rgb.astype(np.float64).min(axis=-1)
+    return (channel_max - channel_min) / np.maximum(channel_max, _EPSILON)
+
+
 def _compute_white_balance(rgb: np.ndarray, luma: np.ndarray) -> dict:
-    """Gray-world channel ratios over non-clipped pixels, the warm/cool and
-    green/magenta tint axes, and an approximate CCT hint (see the Q1
-    deviation note above — this is a heuristic, not a colorimetric CCT)."""
+    """Gray-world channel ratios over a three-rung sample ladder (plan.md
+    D6), the warm/cool and green/magenta tint axes, an approximate CCT hint
+    (see the Q1 deviation note above — a heuristic, not a colorimetric
+    CCT), and `wb_confidence` — a signal for how well THIS scene supports
+    gray-world's assumption, not whether a cast exists.
+
+    The ladder: (1) non-clipped AND low-saturation ("neutral-ish"), used
+    only if the qualifying population clears MIN_NEUTRAL_PIXELS; else
+    (2) non-clipped — the SAME mask and formula this module used before
+    this feature, so a genuine cast on a neutral scene (nothing in it
+    qualifies as low-saturation — see NEUTRAL_SATURATION_MAX's docstring)
+    lands here with today's unchanged sign and magnitude, never a false
+    negative; else (3) the full frame — today's pre-existing fallback for a
+    pure white/black fixture where nothing is non-clipped at all.
+    """
     non_clipped_mask = (luma > SHADOW_CLIP_THRESHOLD) & (luma < HIGHLIGHT_CLIP_THRESHOLD)
-    # Gray-world assumes a representative pixel population; fall back to the
-    # full frame if clipping left nothing usable (e.g. a pure white/black fixture).
-    sample_mask = non_clipped_mask if non_clipped_mask.any() else np.ones_like(luma, dtype=bool)
+    saturation = _pixel_saturation(rgb)
+
+    total_pixel_count = luma.size
+    minimum_neutral_pixel_count = max(
+        MIN_NEUTRAL_PIXELS_FLOOR, round(MIN_NEUTRAL_PIXELS_FRACTION * total_pixel_count)
+    )
+    neutral_mask = non_clipped_mask & (saturation <= NEUTRAL_SATURATION_MAX)
+    qualifying_pixel_count = int(np.count_nonzero(neutral_mask))
+
+    if qualifying_pixel_count >= minimum_neutral_pixel_count:
+        sample_mask = neutral_mask  # rung 1
+    elif non_clipped_mask.any():
+        sample_mask = non_clipped_mask  # rung 2 — unchanged pre-feature formula
+    else:
+        sample_mask = np.ones_like(luma, dtype=bool)  # rung 3 — unchanged pre-feature fallback
 
     red_mean = float(rgb[..., 0][sample_mask].astype(np.float64).mean())
     green_mean = float(rgb[..., 1][sample_mask].astype(np.float64).mean())
@@ -240,12 +404,42 @@ def _compute_white_balance(rgb: np.ndarray, luma: np.ndarray) -> dict:
     cct_hint_kelvin = CCT_DAYLIGHT_BASELINE_KELVIN + (b_g_ratio - r_g_ratio) * CCT_HEURISTIC_SCALE
     cct_hint_kelvin = float(np.clip(cct_hint_kelvin, CCT_MIN_KELVIN, CCT_MAX_KELVIN))
 
+    # neutral_fraction (0..1, internal) vs. neutral_pixel_pct (0..100,
+    # emitted) — the plan's explicit scale convention. neutral_pixel_pct
+    # reports the TRUE qualifying fraction regardless of which rung the
+    # ladder ultimately took (AC3's "still reports the true (small)
+    # percentage" degenerate case).
+    neutral_fraction = qualifying_pixel_count / max(total_pixel_count, 1)
+    neutral_pixel_pct = 100.0 * neutral_fraction
+
+    # scene_saturation is the mean S over the SAME population non_clipped
+    # gray-world sampling already trusts (falling back to the full frame
+    # only when nothing is non-clipped at all) — not the rung-1 population,
+    # which would trivially read near zero by construction.
+    saturation_population_mask = (
+        non_clipped_mask if non_clipped_mask.any() else np.ones_like(luma, dtype=bool)
+    )
+    scene_saturation = float(saturation[saturation_population_mask].mean())
+
+    population_term = float(
+        np.clip(neutral_fraction / NEUTRAL_FRACTION_FULL_CONFIDENCE, 0.0, 1.0)
+    )
+    saturation_term = float(
+        np.clip(
+            (SCENE_SATURATION_CEILING - scene_saturation) / SCENE_SATURATION_CEILING, 0.0, 1.0
+        )
+    )
+    wb_confidence = float(np.clip(0.5 * population_term + 0.5 * saturation_term, 0.0, 1.0))
+
     return {
         "r_g_ratio": r_g_ratio,
         "b_g_ratio": b_g_ratio,
         "warm_cool": warm_cool,
         "tint_gm": tint_gm,
         "cct_hint_kelvin": cct_hint_kelvin,
+        "neutral_pixel_pct": neutral_pixel_pct,
+        "scene_saturation": scene_saturation,
+        "wb_confidence": wb_confidence,
     }
 
 

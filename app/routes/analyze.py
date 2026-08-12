@@ -177,6 +177,7 @@ async def analyze(
         shot_context.light,
         display_filename,
         photo_type=shot_context.photo_type,
+        exif=decoded.exif,
     )
 
     _persist_or_rollback(

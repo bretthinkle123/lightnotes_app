@@ -52,7 +52,20 @@ markers = [
 # new logic-dense module; scoped here alongside Feature 1's metrics.py.
 # Feature 3 adds app/services/recipe.py's photo_type/EDITING_STYLE_CONTEXT
 # prompt-construction logic to the scope (its logic-dense module this feature).
+# Feature 5 (T8, plan.md D11) adds app/services/exif.py — a logic-dense
+# module by any reading (tag allowlists, per-field range checks, branchy
+# degrade-never-fail parsing) — WIDENING the scope rather than narrowing it,
+# which is what makes this run's `quality_ok: true` an honest claim: the
+# prior run's debt (.pipeline/test-quality.feature-4.json: mutation was run
+# over metrics.py alone while this list already named three modules, so
+# scope < configured_scope with no waiver) is cleared by paying it in the
+# run that rewrote the file where it was incurred, not by shrinking the
+# list to match what got run. The authoritative mutation run against this
+# widened scope is the TESTING stage's job (test-quality.json is its
+# artifact), not implementation's — see .pipeline/implementation-progress.md's
+# T8 entry for the scoped sanity check implementation ran to prove this
+# config resolves correctly.
 # Run: mutmut run  (or scope further with --paths-to-mutate on the CLI).
-source_paths = ["app/services/metrics.py", "app/services/budget.py", "app/services/recipe.py"]
+source_paths = ["app/services/metrics.py", "app/services/budget.py", "app/services/recipe.py", "app/services/exif.py"]
 also_copy = ["app/"]
-pytest_add_cli_args_test_selection = ["tests/test_metrics.py", "tests/test_budget.py", "tests/integration/test_daily_cap.py", "tests/test_recipe.py", "tests/integration/test_analyze.py"]
+pytest_add_cli_args_test_selection = ["tests/test_metrics.py", "tests/test_budget.py", "tests/integration/test_daily_cap.py", "tests/test_recipe.py", "tests/integration/test_analyze.py", "tests/test_exif.py"]

@@ -197,6 +197,7 @@ async def get_photo_image(
 @router.post("/{photo_id}/rerun", response_model=AnalysisResult)
 async def rerun_photo(
     photo_id: uuid.UUID,
+    _no_params: Annotated[NoQueryParams, Query()],
     claims: Claims = Depends(require_auth),
     _quota: Claims = Depends(require_user_quota),
     body: RerunRequest | None = None,
@@ -206,12 +207,16 @@ async def rerun_photo(
     Args:
         photo_id: The path-param photo id (malformed UUID -> 422 before
             this function ever runs).
+        _no_params: The NO-PARAMS query contract (feature-5, plan.md D9) —
+            this route declares no query parameters, so any present is
+            rejected 422 rather than silently ignored, the same contract
+            every other param-less GET/DELETE in this module already binds.
         claims: The caller's verified identity.
         _quota: The Tier-2 per-uid throttle gate; unused beyond the gate
             itself (same pattern as `/analyze` — `require_auth`'s result is
             cached per request, so the token is verified exactly once).
-        body: Optional `{focal, light}` — a missing body, `{}`, or an
-            omitted field all fall back to `"auto"`.
+        body: Optional `{focal, light, photo_type}` — a missing body, `{}`,
+            or an omitted field all fall back to `"auto"`.
 
     Returns:
         The freshly generated AnalysisResult.
@@ -244,6 +249,7 @@ async def rerun_photo(
         display_filename=photo_row["display_filename"],
         focal=shot_context.focal,
         light=shot_context.light,
+        photo_type=shot_context.photo_type,
     )
 
 

@@ -348,6 +348,97 @@ def test_rerun_nonexistent_photo_returns_404():
     assert response.status_code == 404
 
 
+# ---------------------------------------------------------------------------
+# feature-5 T7 — photo_type reaches the prompt (the positional-drop
+# regression, AC21), the NO-PARAMS query contract (AC22), and Tier-1
+# coverage (AC32).
+# ---------------------------------------------------------------------------
+
+
+def test_rerun_photo_type_reaches_the_prompt(monkeypatch):
+    """AC21 — the regression test for the positional-argument bug (plan.md
+    D9): `generate_analysis`'s `photo_type` keyword silently defaulted to
+    "auto" on every re-run because `rerun.py` called it positionally
+    through `filename` and then jumped straight to `timeout=` — a
+    keyword-default parameter added after an existing positional call site,
+    invisible to both type checkers and a test that only checks the
+    parameter is ACCEPTED. This asserts the genre phrase actually reaches
+    the real Claude call, not merely that `photo_type` is threaded as far
+    as a function signature."""
+    _authenticate_as("uid-rerun-photo-type")
+    photo_id = _seed_photo_with_results("uid-rerun-photo-type", ["2026-01-01T00:00:00+00:00"])
+    fake_client = _install_fake_sdk(monkeypatch)
+
+    response = _rerun(photo_id, photo_type="portrait")
+
+    assert response.status_code == 200
+    _args, kwargs = fake_client.messages.parse.call_args
+    user_prompt = kwargs["messages"][0]["content"]
+    assert "photo type: portrait" in user_prompt
+
+
+def test_rerun_omitted_photo_type_still_defaults_to_auto(monkeypatch):
+    """The companion case: omitting `photo_type` entirely (the pre-feature
+    request shape, and the ONLY shape the UI can currently send per D9's
+    accepted asymmetry) still behaves exactly like an explicit "auto" — no
+    genre phrase, no error."""
+    _authenticate_as("uid-rerun-photo-type-omitted")
+    photo_id = _seed_photo_with_results(
+        "uid-rerun-photo-type-omitted", ["2026-01-01T00:00:00+00:00"]
+    )
+    fake_client = _install_fake_sdk(monkeypatch)
+
+    response = _rerun(photo_id)
+
+    assert response.status_code == 200
+    _args, kwargs = fake_client.messages.parse.call_args
+    user_prompt = kwargs["messages"][0]["content"]
+    assert "photo type:" not in user_prompt
+
+
+def test_rerun_unknown_query_param_returns_422():
+    """AC22: the NO-PARAMS query contract (plan.md D9) — an undeclared
+    query param on the re-run route is rejected 422 rather than silently
+    ignored, matching every other param-less GET/DELETE in this codebase
+    (`app/schemas.py::NoQueryParams`)."""
+    _authenticate_as("uid-rerun-query-param")
+    photo_id = _seed_photo_with_results(
+        "uid-rerun-query-param", ["2026-01-01T00:00:00+00:00"]
+    )
+
+    response = client.post(f"/api/photos/{photo_id}/rerun?owner_uid=someone-else", json=None)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_failed"
+
+
+def test_rerun_path_is_covered_by_the_tier_1_ip_throttle():
+    """AC32: the re-run route still matches Tier-1's IP-keyed throttle
+    shape (`app/middleware.py::_is_throttled_path`'s regex, added in
+    feature-2 specifically for this parameterized path) — driving
+    `ANALYZE_RATE_LIMIT + 1` requests at it from one TestClient ("IP")
+    trips 429 on the request past the limit, before ownership/any app-owned
+    work even runs on that final request. No new input source is exposed
+    by this feature, so no new limiter is needed and none was added — this
+    is a regression check on the EXISTING one."""
+    import uuid
+
+    from app.middleware import ANALYZE_RATE_LIMIT, analyze_rate_limiter
+
+    analyze_rate_limiter.reset()
+    _authenticate_as("uid-rerun-tier1")
+    nonexistent_photo_id = str(uuid.uuid4())
+
+    responses = [_rerun(nonexistent_photo_id) for _ in range(ANALYZE_RATE_LIMIT + 1)]
+
+    assert all(response.status_code == 404 for response in responses[:ANALYZE_RATE_LIMIT]), (
+        "every request up to the limit must reach the real ownership check (404), "
+        "not be throttled early"
+    )
+    assert responses[-1].status_code == 429
+    analyze_rate_limiter.reset()
+
+
 def test_rerun_with_unreadable_blob_returns_a_safe_envelope(monkeypatch):
     """A row that exists but whose blob file is missing/unreadable on disk
     (e.g. external tampering with var/photos/) fails closed with a safe
